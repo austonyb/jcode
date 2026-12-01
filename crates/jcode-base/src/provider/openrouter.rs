@@ -68,6 +68,10 @@ pub fn has_credentials() -> bool {
         return true;
     }
     get_api_key().is_some()
+        || crate::auth::vercel::login_applies_to(
+            &configured_api_key_name(),
+            &configured_env_file_name(),
+        )
 }
 
 /// Whether the shared transport is configured as native OpenRouter BYOK.

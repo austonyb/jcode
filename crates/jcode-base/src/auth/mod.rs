@@ -31,6 +31,7 @@ mod status_types;
 pub mod test_sandbox;
 pub mod transfer;
 pub mod validation;
+pub mod vercel;
 
 pub(crate) use commands::command_exists;
 #[cfg(test)]

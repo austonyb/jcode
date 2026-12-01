@@ -9,6 +9,7 @@ pub(super) const COPILOT_LOGIN_TITLE: &str = "Copilot login";
 pub(super) const JCODE_LOGIN_TITLE: &str = "Jcode login";
 pub(super) const GROK_BUILD_LOGIN_TITLE: &str = "Grok Build login";
 pub(super) const MUSE_LOGIN_TITLE: &str = "Muse login";
+pub(super) const VERCEL_LOGIN_TITLE: &str = "Vercel sign-in";
 
 pub(in crate::tui::app) fn login_card_title_for_provider(provider: &str) -> Option<&'static str> {
     if provider.starts_with("muse_subscription_code#") || provider.starts_with("muse-subscription#")
@@ -24,6 +25,7 @@ pub(in crate::tui::app) fn login_card_title_for_provider(provider: &str) -> Opti
         "jcode" => Some(JCODE_LOGIN_TITLE),
         "grok-build" => Some(GROK_BUILD_LOGIN_TITLE),
         "muse-subscription" => Some(MUSE_LOGIN_TITLE),
+        "vercel-ai-gateway" | "vercel_code" => Some(VERCEL_LOGIN_TITLE),
         _ => None,
     }
 }
@@ -38,6 +40,7 @@ pub(in crate::tui::app) fn login_card_title_for_pending(
         PendingLogin::Antigravity { .. } => Some(ANTIGRAVITY_LOGIN_TITLE),
         PendingLogin::Copilot => Some(COPILOT_LOGIN_TITLE),
         PendingLogin::GrokBuild => Some(GROK_BUILD_LOGIN_TITLE),
+        PendingLogin::Vercel => Some(VERCEL_LOGIN_TITLE),
         PendingLogin::MuseSubscription { .. } => Some(MUSE_LOGIN_TITLE),
         PendingLogin::Exchanging { provider } => login_card_title_for_provider(provider),
         _ => None,

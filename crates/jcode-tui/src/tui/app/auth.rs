@@ -257,12 +257,21 @@ impl App {
                     let resolved =
                         crate::provider_catalog::resolve_openai_compatible_profile(profile);
                     Self::clear_api_key_login(&resolved.api_key_env, &resolved.env_file)?;
+                    let signed_out_vercel = profile.id == crate::auth::vercel::PROFILE_ID
+                        && crate::auth::vercel::clear_login()?;
                     crate::provider_catalog::save_env_value_to_env_file(
                         crate::provider_catalog::OPENAI_COMPAT_LOCAL_ENABLED_ENV,
                         &resolved.env_file,
                         None,
                     )?;
-                    Ok(format!("Logged out of {} API key.", resolved.display_name))
+                    Ok(if signed_out_vercel {
+                        format!(
+                            "Logged out of {} (API key and Vercel sign-in).",
+                            resolved.display_name
+                        )
+                    } else {
+                        format!("Logged out of {} API key.", resolved.display_name)
+                    })
                 }
             }
             LoginProviderTarget::Cursor => {
@@ -508,6 +517,8 @@ impl App {
             crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(profile) => {
                 if auth_muse::is_muse_subscription_profile(profile) {
                     self.start_muse_subscription_login();
+                } else if profile.id == crate::auth::vercel::PROFILE_ID {
+                    self.start_vercel_choice();
                 } else {
                     self.start_openai_compatible_profile_login(profile)
                 }
@@ -1907,6 +1918,77 @@ impl App {
         self.begin_pending_login(PendingLogin::CursorApiKey);
     }
 
+    fn start_vercel_choice(&mut self) {
+        self.push_display_message(DisplayMessage::system(
+            "Vercel AI Gateway\n\n\
+             1. Sign in with Vercel (recommended, uses Token Pass automatically)\n\
+             2. Paste an AI Gateway API key\n\n\
+             Reply 1 or 2, or /cancel."
+                .to_string(),
+        ));
+        self.set_status_notice("Login: Vercel sign-in or key?");
+        self.begin_pending_login(PendingLogin::VercelChoice);
+    }
+
+    fn start_vercel_login(&mut self) {
+        self.set_status_notice("Vercel: preparing sign-in...");
+        self.begin_pending_login(PendingLogin::Vercel);
+        self.upsert_login_progress_card(
+            auth_progress::VERCEL_LOGIN_TITLE,
+            "Sign in with Vercel: opening browser...\nType /cancel to abort.".to_string(),
+        );
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                provider: "vercel-ai-gateway".to_string(),
+                success: false,
+                message: "Vercel sign-in requires the async runtime.".to_string(),
+            }));
+            return;
+        };
+        handle.spawn(async move {
+            let fail = |message: String| {
+                Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                    provider: "vercel-ai-gateway".to_string(),
+                    success: false,
+                    message,
+                }));
+            };
+            let pending = match crate::auth::vercel::begin_login().await {
+                Ok(pending) => pending,
+                Err(error) => return fail(format!("Failed to start Vercel sign-in: {error:#}")),
+            };
+            let browser_opened = Self::open_auth_browser(&pending.authorize_url);
+            let card = auth_progress::encode_device_login_card(
+                "Vercel",
+                &pending.authorize_url,
+                None,
+                false,
+                browser_opened,
+                "Waiting for Vercel browser approval",
+                "Type /cancel to abort",
+                "Approve jcode in your browser. Requests bill your Pro team (set JCODE_VERCEL_TEAM to override).",
+            );
+            Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                provider: "vercel_code".to_string(),
+                success: true,
+                message: card,
+            }));
+            match pending.finish(None).await {
+                Ok(credential) => {
+                    Bus::global().publish(BusEvent::LoginCompleted(LoginCompleted {
+                        provider: "vercel-ai-gateway".to_string(),
+                        success: true,
+                        message: format!(
+                            "Signed in with Vercel. AI Gateway requests bill team `{}`.",
+                            credential.team_label()
+                        ),
+                    }));
+                }
+                Err(error) => fail(format!("Vercel sign-in failed: {error:#}")),
+            }
+        });
+    }
+
     fn start_grok_build_login(&mut self) {
         self.set_status_notice("Grok Build: preparing sign-in...");
         self.begin_pending_login(PendingLogin::GrokBuild);
@@ -2970,6 +3052,26 @@ impl App {
                 ));
                 self.pending_login = Some(PendingLogin::GrokBuild);
             }
+            PendingLogin::VercelChoice => match input.trim().to_ascii_lowercase().as_str() {
+                "1" | "sign in" | "signin" | "oauth" | "vercel" => self.start_vercel_login(),
+                "2" | "key" | "api key" | "api-key" => self.start_openai_compatible_key_login(
+                    crate::provider_catalog::VERCEL_AI_GATEWAY_PROFILE,
+                ),
+                _ => {
+                    self.push_display_message(DisplayMessage::system(
+                        "Reply 1 to sign in with Vercel or 2 to paste an API key, or /cancel."
+                            .to_string(),
+                    ));
+                    self.pending_login = Some(PendingLogin::VercelChoice);
+                }
+            },
+            PendingLogin::Vercel => {
+                self.push_display_message(DisplayMessage::system(
+                    "Vercel sign-in is waiting for browser approval. Approve it in your browser, or type /cancel to dismiss."
+                        .to_string(),
+                ));
+                self.pending_login = Some(PendingLogin::Vercel);
+            }
             PendingLogin::AutoImportSelection { candidates } => {
                 let selected = match crate::external_auth::parse_external_auth_review_selection(
                     &input,
@@ -3581,6 +3683,17 @@ impl App {
             if let Some(code) = Self::extract_device_code_from_message(&login.message) {
                 self.set_status_notice(format!("Login: enter {} at xAI", code));
             }
+            return;
+        }
+        if login.provider == "vercel_code" {
+            if !matches!(self.pending_login, Some(PendingLogin::Vercel)) {
+                return;
+            }
+            self.upsert_login_progress_card(
+                auth_progress::VERCEL_LOGIN_TITLE,
+                login.message.clone(),
+            );
+            self.set_status_notice("Vercel: waiting for browser approval");
             return;
         }
         if login.provider == "jcode_code" {

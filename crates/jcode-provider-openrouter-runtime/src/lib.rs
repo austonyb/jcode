@@ -449,6 +449,11 @@ enum ProviderAuth {
     GrokCli {
         label: String,
     },
+    /// Sign in with Vercel: OAuth access token (refreshed when due) plus the
+    /// AI Gateway billing team header.
+    VercelOAuth {
+        label: String,
+    },
     None {
         label: String,
     },
@@ -473,6 +478,12 @@ impl ProviderAuth {
                 }
                 Ok(req)
             }
+            Self::VercelOAuth { .. } => {
+                let (token, team) = jcode_base::auth::vercel::bearer_and_team(false).await?;
+                Ok(req
+                    .bearer_auth(token)
+                    .header(jcode_base::auth::vercel::TEAM_HEADER, team))
+            }
             Self::None { .. } => Ok(req),
         }
     }
@@ -483,6 +494,7 @@ impl ProviderAuth {
             Self::HeaderValue { label, .. } => label,
             Self::AzureEntra { label } => label,
             Self::GrokCli { label } => label,
+            Self::VercelOAuth { label } => label,
             Self::None { label } => label,
         }
     }
@@ -612,7 +624,9 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
         finish_profile_catalog_refresh(&resolved.id);
         return false;
     };
-    let auth = if let Some(key) = load_openai_compatible_profile_api_key(&resolved) {
+    let auth = if let Some(auth) = vercel_oauth_auth(&resolved.api_key_env, &resolved.env_file) {
+        auth
+    } else if let Some(key) = load_openai_compatible_profile_api_key(&resolved) {
         ProviderAuth::AuthorizationBearer {
             token: key,
             label: resolved.api_key_env.clone(),
@@ -2444,6 +2458,7 @@ impl OpenRouterProvider {
             return true;
         }
         Self::get_api_key().is_some()
+            || vercel_oauth_auth(&configured_api_key_name(), &configured_env_file_name()).is_some()
     }
 
     fn resolve_auth() -> Result<ProviderAuth> {
@@ -2488,6 +2503,9 @@ impl OpenRouterProvider {
         }
 
         let key_name = configured_api_key_name();
+        if let Some(auth) = vercel_oauth_auth(&key_name, &configured_env_file_name()) {
+            return Ok(auth);
+        }
         let api_key = Self::get_api_key().ok_or_else(|| {
             let env_file = configured_env_file_name();
             let path = jcode_base::storage::app_config_dir()
@@ -2860,3 +2878,12 @@ mod muse_native_tests;
 #[cfg(test)]
 #[path = "placeholder_default_tests.rs"]
 mod placeholder_default_tests;
+
+/// Vercel AI Gateway sign-in auth, when it applies to this key slot.
+fn vercel_oauth_auth(key_name: &str, env_file: &str) -> Option<ProviderAuth> {
+    jcode_base::auth::vercel::login_applies_to(key_name, env_file).then(|| {
+        ProviderAuth::VercelOAuth {
+            label: "Sign in with Vercel".to_string(),
+        }
+    })
+}

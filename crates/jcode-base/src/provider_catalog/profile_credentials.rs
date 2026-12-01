@@ -60,6 +60,10 @@ pub fn openai_compatible_profile_is_configured(profile: OpenAiCompatibleProfile)
     if load_api_key_from_env_or_config(&resolved.api_key_env, &resolved.env_file).is_some() {
         return true;
     }
+    // Sign in with Vercel stands in for an AI Gateway API key.
+    if crate::auth::vercel::login_applies_to(&resolved.api_key_env, &resolved.env_file) {
+        return true;
+    }
 
     if resolved.requires_api_key {
         return false;

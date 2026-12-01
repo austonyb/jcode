@@ -17,6 +17,11 @@ impl OpenRouterProvider {
         }
         let resolver_profile = resolved.clone();
         let auth: AuthResolver = Arc::new(move || {
+            if let Some(auth) =
+                vercel_oauth_auth(&resolver_profile.api_key_env, &resolver_profile.env_file)
+            {
+                return Ok(auth);
+            }
             Ok(
                 match load_openai_compatible_profile_api_key(&resolver_profile) {
                     Some(token) => ProviderAuth::AuthorizationBearer {

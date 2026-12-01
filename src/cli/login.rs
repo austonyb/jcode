@@ -412,6 +412,15 @@ pub async fn run_login_provider(
                     .await
                     .map(|_| LoginFlowOutcome::Completed)
             }
+            LoginProviderTarget::OpenAiCompatible(profile)
+                if profile.id == crate::auth::vercel::PROFILE_ID
+                    && options.openai_compatible_api_key.is_none()
+                    && vercel_prefers_sign_in()? =>
+            {
+                login_vercel_sign_in_flow(options.no_browser)
+                    .await
+                    .map(|_| LoginFlowOutcome::Completed)
+            }
             LoginProviderTarget::OpenAiCompatible(profile) => {
                 login_openai_compatible_flow(&profile, &options)
                     .map(|_| LoginFlowOutcome::Completed)
@@ -556,6 +565,57 @@ async fn finish_direct_key_login(
     }
     maybe_persist_default_provider_after_login(provider, options);
     notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
+    Ok(())
+}
+
+/// Ask whether to sign in with Vercel or paste an AI Gateway key. Non-interactive
+/// runs without `--api-key` default to sign-in.
+fn vercel_prefers_sign_in() -> Result<bool> {
+    if !io::stdin().is_terminal() {
+        return Ok(true);
+    }
+    eprintln!("Vercel AI Gateway\n");
+    eprintln!("  1) Sign in with Vercel (recommended, uses Token Pass automatically)");
+    eprintln!("  2) Paste an AI Gateway API key\n");
+    eprint!("Choose [1]: ");
+    io::stderr().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(!matches!(line.trim(), "2" | "key" | "api-key"))
+}
+
+async fn login_vercel_sign_in_flow(no_browser: bool) -> Result<()> {
+    let pending = crate::auth::vercel::begin_login().await?;
+    eprintln!("\nSign in with Vercel");
+    eprintln!("  Open: {}\n", pending.authorize_url);
+    maybe_open_browser(&pending.authorize_url, no_browser);
+    eprintln!("Waiting for approval in your browser...");
+    let credential = pending.finish(None).await?;
+    eprintln!(
+        "Signed in with Vercel{}. AI Gateway requests bill team `{}`.",
+        credential
+            .username
+            .as_deref()
+            .map(|user| format!(" as {user}"))
+            .unwrap_or_default(),
+        credential.team_label()
+    );
+    eprintln!(
+        "Set {}=<team-slug> to bill a different team.",
+        crate::auth::vercel::TEAM_ENV
+    );
+    if crate::provider_catalog::load_api_key_from_env_or_config(
+        crate::auth::vercel::API_KEY_ENV,
+        crate::auth::vercel::ENV_FILE,
+    )
+    .is_some()
+    {
+        eprintln!(
+            "The sign-in takes precedence over the saved key in {} (an exported {} still wins).",
+            crate::auth::vercel::ENV_FILE,
+            crate::auth::vercel::API_KEY_ENV
+        );
+    }
     Ok(())
 }
 

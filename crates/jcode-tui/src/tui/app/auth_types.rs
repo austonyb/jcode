@@ -75,6 +75,10 @@ pub(crate) enum PendingLogin {
     },
     /// Grok Build device/browser flow in progress via Jcode's managed backend.
     GrokBuild,
+    /// Vercel AI Gateway: choosing between Sign in with Vercel and an API key.
+    VercelChoice,
+    /// Sign in with Vercel browser flow in progress.
+    Vercel,
     /// Waiting for the user to choose which external auth sources to import.
     AutoImportSelection {
         candidates: Vec<crate::external_auth::ExternalAuthReviewCandidate>,
@@ -123,6 +127,9 @@ impl PendingLogin {
                 Some(("muse-subscription".to_string(), "device_code".to_string()))
             }
             Self::GrokBuild => Some(("grok-build".to_string(), "oauth".to_string())),
+            Self::VercelChoice | Self::Vercel => {
+                Some(("vercel-ai-gateway".to_string(), "oauth".to_string()))
+            }
             Self::AutoImportSelection { .. } => None,
             Self::AzureEndpoint | Self::AzureModel { .. } | Self::AzureAuthChoice { .. } => {
                 Some(("azure".to_string(), "hybrid".to_string()))
