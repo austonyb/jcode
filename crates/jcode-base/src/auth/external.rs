@@ -208,10 +208,6 @@ pub fn preferred_unconsented_gemini_oauth_source() -> Option<ExternalAuthSource>
     ])
 }
 
-pub fn preferred_unconsented_antigravity_oauth_source() -> Option<ExternalAuthSource> {
-    preferred_unconsented_oauth_source_for_candidates(&["google-antigravity", "antigravity"])
-}
-
 pub fn load_api_key_for_env(env_key: &str) -> Option<String> {
     for source in SOURCES {
         if !source_allowed(source) {
@@ -239,10 +235,6 @@ pub fn source_has_copilot_oauth(source: ExternalAuthSource) -> bool {
 
 pub fn load_gemini_oauth_tokens() -> Option<ExternalOAuthTokens> {
     load_oauth_tokens_for_candidates(&["google-gemini-cli", "gemini-cli", "gemini"])
-}
-
-pub fn load_antigravity_oauth_tokens() -> Option<ExternalOAuthTokens> {
-    load_oauth_tokens_for_candidates(&["google-antigravity", "antigravity"])
 }
 
 pub fn load_anthropic_oauth_tokens() -> Option<ExternalOAuthTokens> {

@@ -514,14 +514,6 @@ fn test_startup_initializes_antigravity_from_official_cli() {
             test_antigravity_runtime()
         });
 
-        crate::auth::antigravity::save_tokens(&crate::auth::antigravity::AntigravityTokens {
-            access_token: "expired-access-token".to_string(),
-            refresh_token: "refresh-token".to_string(),
-            expires_at: 1,
-            email: None,
-            project_id: None,
-        })
-        .expect("save expired antigravity auth");
         crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
 
         let auth_status = crate::auth::AuthStatus::check_fast();
@@ -546,14 +538,6 @@ fn test_on_auth_changed_hot_initializes_antigravity_from_official_cli() {
             test_antigravity_runtime()
         });
 
-        crate::auth::antigravity::save_tokens(&crate::auth::antigravity::AntigravityTokens {
-            access_token: "expired-access-token".to_string(),
-            refresh_token: "refresh-token".to_string(),
-            expires_at: 1,
-            email: None,
-            project_id: None,
-        })
-        .expect("save expired antigravity auth");
         crate::env::set_var("JCODE_ANTIGRAVITY_CLI", std::env::current_exe().unwrap());
 
         let provider = MultiProvider {

@@ -293,6 +293,85 @@ fn unknown_model_does_not_match_named_provider_profiles() {
     assert!(named_provider_profile_route_for_model_in("", &providers).is_none());
 }
 
+/// A gateway profile with `model_catalog = true` and no curated `models`: the
+/// only knowledge of a slash-id model is the live `/v1/models` catalog jcode
+/// cached under the profile name. That id must still route to the profile, or
+/// it falls through to the OpenRouter `auto` heuristic and reaches a provider
+/// the user never configured. This is the exact local-gateway failure mode.
+#[test]
+fn named_profile_live_catalog_slash_model_routes_to_profile_not_openrouter() {
+    let _guard = EnvGuard::new();
+    let base = "http://127.0.0.1/v1";
+    jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+        "local-gateway",
+        &[jcode_provider_openrouter::ModelInfo {
+            id: "ollama/deepseek-v4-flash:0731".to_string(),
+            name: String::new(),
+            context_length: Some(1_000_000),
+            pricing: jcode_provider_openrouter::ModelPricing::default(),
+            created: None,
+            ..Default::default()
+        }],
+        Some(base),
+    );
+
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert(
+        "local-gateway".to_string(),
+        crate::config::NamedProviderConfig {
+            base_url: base.to_string(),
+            model_catalog: true,
+            ..Default::default()
+        },
+    );
+
+    let route =
+        named_provider_profile_route_for_model_in("ollama/deepseek-v4-flash:0731", &providers)
+            .expect("a live-catalog slash-id must resolve to its configured profile");
+    assert_eq!(route.provider, "local-gateway");
+    assert_eq!(route.api_method, "openai-compatible:local-gateway");
+    assert!(
+        !route.api_method.contains("openrouter") && route.provider != "auto",
+        "must not be an OpenRouter auto route: {route:?}"
+    );
+}
+
+/// The live-catalog match is guarded by the endpoint: a cache written by a
+/// different base URL must not lend its models to this profile, or two
+/// gateways sharing a model id would cross-route.
+#[test]
+fn named_profile_live_catalog_match_is_scoped_to_the_endpoint() {
+    let _guard = EnvGuard::new();
+    jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
+        "local-gateway",
+        &[jcode_provider_openrouter::ModelInfo {
+            id: "ollama/deepseek-v4-flash:0731".to_string(),
+            name: String::new(),
+            context_length: None,
+            pricing: jcode_provider_openrouter::ModelPricing::default(),
+            created: None,
+            ..Default::default()
+        }],
+        Some("http://127.0.0.1/v1"),
+    );
+
+    let mut providers = std::collections::BTreeMap::new();
+    providers.insert(
+        "local-gateway".to_string(),
+        crate::config::NamedProviderConfig {
+            base_url: "http://other-host:9999/v1".to_string(),
+            model_catalog: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(
+        named_provider_profile_route_for_model_in("ollama/deepseek-v4-flash:0731", &providers)
+            .is_none(),
+        "a cache from a different base URL must not match this profile"
+    );
+}
+
 #[test]
 fn simplified_anthropic_routes_preserve_oauth_vs_api_key_state_space() {
     let mut guard = EnvGuard::new();

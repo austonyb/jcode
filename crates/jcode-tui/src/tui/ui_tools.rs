@@ -43,6 +43,41 @@ pub(crate) mod tests_tool_call_details_override {
     }
 }
 
+/// Whether tool rows render expanded (wrapped full bash command and execution
+/// time) beyond the compact one-line summary.
+#[cfg(not(test))]
+pub(crate) fn show_tool_call_expansion() -> bool {
+    crate::config::config().display.tool_call_expansion
+}
+
+// HOPSOFT: MCP alias of the nushell evaluator (`nu --mcp`), whose `evaluate`
+// tool carries the pipeline it runs in its `input` argument. Shared by the
+// expansion renderer (`ui_messages::hopsoft`) and the display-input
+// compaction (`app::state_ui_storage`), which cannot see each other.
+pub(crate) const MCP_NUSHELL_EVALUATE: &str = "mcp__nushell__evaluate";
+
+#[cfg(test)]
+pub(crate) fn show_tool_call_expansion() -> bool {
+    tests_tool_call_expansion_override::get()
+}
+
+#[cfg(test)]
+pub(crate) mod tests_tool_call_expansion_override {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SHOW_EXPANSION: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn get() -> bool {
+        SHOW_EXPANSION.with(Cell::get)
+    }
+
+    pub(crate) fn set(value: bool) {
+        SHOW_EXPANSION.with(|cell| cell.set(value));
+    }
+}
+
 #[cfg(not(test))]
 pub(crate) fn show_bash_output() -> bool {
     crate::config::config().display.show_bash_output

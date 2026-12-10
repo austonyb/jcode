@@ -120,13 +120,19 @@ fn main() {
     //   Release: v0.2.17 (abc1234)
     //   Dev:     v0.2.17-dev (abc1234)
     //   Dirty:   v0.2.17-dev (abc1234, dirty)
+    // HOPSOFT: `dev` is replaced by the root package's pre-release label, so
+    // `version = "1.5.1-hopsoft"` yields `v1.5.<N>-hopsoft (abc1234)`.
+    let label = build_inputs::dev_label(&pkg_version);
     let is_release = std::env::var("JCODE_RELEASE_BUILD").is_ok();
     let version = if is_release {
         format!("v{} ({})", build_semver, git_hash)
     } else if dirty {
-        format!("v{}.{}.{}-dev ({}, dirty)", major, minor, patch, git_hash)
+        format!(
+            "v{}.{}.{}-{} ({}, dirty)",
+            major, minor, patch, label, git_hash
+        )
     } else {
-        format!("v{}.{}.{}-dev ({})", major, minor, patch, git_hash)
+        format!("v{}.{}.{}-{} ({})", major, minor, patch, label, git_hash)
     };
 
     // Set environment variables for compilation

@@ -356,7 +356,7 @@ fn test_grok_build_set_route_is_wire_safe() -> Result<()> {
         selection.runtime_key,
         jcode_provider_core::RuntimeKey::GrokBuild
     );
-    assert_eq!(selection.routed_model_spec(), "grok-build:grok-4.6");
+    assert_eq!(selection.routed_model_spec(), "grok-oauth:grok-4.6");
     Ok(())
 }
 

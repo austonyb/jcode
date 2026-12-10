@@ -381,6 +381,8 @@ fn recover_member_status(
     detail: Option<String>,
     is_headless: bool,
 ) -> (SwarmLifecycleStatus, Option<String>) {
+    // HOPSOFT: a persisted `waiting` member recovers like an idle `ready` one.
+    let status = super::hopsoft::swarm_waiting::recover_as_ready(status);
     if status == SwarmLifecycleStatus::Running {
         return (
             SwarmLifecycleStatus::Crashed,

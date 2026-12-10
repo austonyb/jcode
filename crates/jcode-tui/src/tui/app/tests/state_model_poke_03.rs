@@ -1925,10 +1925,9 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
     );
     assert!(
         openai_text.contains("GPT-5.4")
-            && openai_text.contains("OpenAI")
-            && openai_text.contains("oauth")
-            && openai_text.contains("api key"),
-        "OpenAI OAuth and API-key routes should be separately visible, got:\n{}",
+            && openai_text.contains("openai-oauth")
+            && openai_text.contains("openai-api"),
+        "OpenAI OAuth and API-key routes should be separately visible by route spec, got:\n{}",
         openai_text
     );
     let glm_row = comtegra_text

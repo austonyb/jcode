@@ -59,6 +59,10 @@ deliberately stay gated to the root coordinator because there is exactly one
 `VersionedPlan` per `swarm_id`; allowing multiple coordinators to mutate it
 concurrently would make the shared plan incoherent.
 
+<!-- HOPSOFT: this section describes upstream's default (root-only, unconditional).
+The hopsoft fork makes the permitted spawn depth configurable via
+`agents.swarm_max_spawn_depth`; default is root-only. See docs/hopsoft/nested-swarm.md. -->
+
 ### Coordinator
 
 - Owns the shared swarm-level plan: creates it, assigns scopes, approves updates.

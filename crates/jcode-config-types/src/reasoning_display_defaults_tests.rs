@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn session_affinity_header_parses_both_spellings_and_defaults_unset() {
+    for raw in [
+        r#"{"base_url":"http://127.0.0.1/fireworks/v1","session_affinity_header":"x-session-affinity"}"#,
+        r#"{"base_url":"http://127.0.0.1/fireworks/v1","session-affinity-header":"x-session-affinity"}"#,
+    ] {
+        let parsed: NamedProviderConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            parsed.session_affinity_header.as_deref(),
+            Some("x-session-affinity")
+        );
+    }
+    let parsed: NamedProviderConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(parsed.session_affinity_header, None);
+    assert!(
+        !serde_json::to_string(&parsed)
+            .unwrap()
+            .contains("session_affinity_header"),
+        "an unset key must not be written back to config"
+    );
+}
+
+#[test]
+fn session_affinity_body_field_parses_both_spellings_and_defaults_unset() {
+    for raw in [
+        r#"{"base_url":"http://127.0.0.1/deepinfra/v1","session_affinity_body_field":"prompt_cache_key"}"#,
+        r#"{"base_url":"http://127.0.0.1/deepinfra/v1","session-affinity-body-field":"prompt_cache_key"}"#,
+    ] {
+        let parsed: NamedProviderConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            parsed.session_affinity_body_field.as_deref(),
+            Some("prompt_cache_key")
+        );
+    }
+    let parsed: NamedProviderConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(parsed.session_affinity_body_field, None);
+    assert!(
+        !serde_json::to_string(&parsed)
+            .unwrap()
+            .contains("session_affinity_body_field"),
+        "an unset key must not be written back to config"
+    );
+}
+
+#[test]
 fn anthropic_effort_defaults_to_low() {
     let config = ProviderConfig::default();
     assert_eq!(config.anthropic_reasoning_effort.as_deref(), Some("low"));

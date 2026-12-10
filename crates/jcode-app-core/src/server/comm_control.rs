@@ -1563,6 +1563,22 @@ pub(super) async fn handle_comm_assign_next(
             if let Ok(unused_target) = &preferred_target {
                 release_auto_assign_claim(&swarm_id, unused_target);
             }
+            // HOPSOFT: nested swarm spawning. This member creation is
+            // plan-coupled, so it stays root-only at every
+            // `agents.swarm_max_spawn_depth`; the coordinator slot checked
+            // above is transferable, so the depth is checked explicitly.
+            if let Err(message) = super::hopsoft::nested_swarm::check_plan_spawn_permission(
+                &*swarm_members.read().await,
+                &req_session_id,
+                super::hopsoft::nested_swarm::configured_max_spawn_depth(),
+            ) {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id,
+                    message,
+                    retry_after_secs: None,
+                });
+                return;
+            }
             match super::comm_session::spawn_swarm_agent(
                 &req_session_id,
                 &swarm_id,
@@ -2466,7 +2482,10 @@ async fn wake_session_without_plan(
 ///
 /// Only the swarm coordinator may drive dispatch. Returns the swarm id when the
 /// caller is the coordinator.
-async fn require_plan_driver_swarm(
+// HOPSOFT: `pub(super)` so the nested-swarm tests can assert that shared
+// swarm-plan operations stay root-only at every `agents.swarm_max_spawn_depth`
+// (upstream: private to this module).
+pub(super) async fn require_plan_driver_swarm(
     id: u64,
     req_session_id: &str,
     permission_error: &str,

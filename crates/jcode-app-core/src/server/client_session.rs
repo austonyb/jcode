@@ -139,6 +139,7 @@ pub(super) async fn handle_clear_session(
     event_counter: &Arc<std::sync::atomic::AtomicU64>,
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
+    mcp_pool: &Arc<crate::mcp::SharedMcpPool>,
 ) -> Arc<Mutex<Agent>> {
     let clear_start = Instant::now();
     let old_session_id = client_session_id.clone();
@@ -178,6 +179,27 @@ pub(super) async fn handle_clear_session(
         working_dir.as_deref(),
     );
     let new_id = new_agent.session_id().to_string();
+
+    // `/clear` starts a genuinely fresh session, so per-session MCP servers
+    // (`shared: false`) must not carry the old session's process, cwd, or
+    // state across. Re-registering retires the old manager (shutting down its
+    // owned clients and releasing its pool handles under the old session id)
+    // and binds a new one to this session id and working dir. Skip it when
+    // the connection never registered MCP (subscribe opted out).
+    let mcp_register_ms = if registry.has_mcp_manager() {
+        let mcp_register_start = Instant::now();
+        registry
+            .register_mcp_tools_for_dir(
+                Some(client_event_tx.clone()),
+                Some(Arc::clone(mcp_pool)),
+                Some(new_id.clone()),
+                working_dir.as_deref().map(PathBuf::from),
+            )
+            .await;
+        mcp_register_start.elapsed().as_millis()
+    } else {
+        0
+    };
 
     if client_selfdev {
         new_agent.set_canary("self-dev");
@@ -344,6 +366,13 @@ pub(super) async fn handle_clear_session(
         turn_id: None,
     });
     let _ = client_event_tx.send(ServerEvent::Done { id });
+    crate::logging::info(&format!(
+        "[TIMING] handle_clear: old_session={}, new_session={}, mcp_register={}ms, total={}ms",
+        old_session_id,
+        client_session_id,
+        mcp_register_ms,
+        clear_start.elapsed().as_millis(),
+    ));
     crate::logging::event_info(
         "SESSION_LIFECYCLE",
         vec![
@@ -357,6 +386,7 @@ pub(super) async fn handle_clear_session(
                 "swarm_id_updated",
                 swarm_id_for_update.is_some().to_string(),
             ),
+            ("mcp_register_ms", mcp_register_ms.to_string()),
             ("elapsed_ms", clear_start.elapsed().as_millis().to_string()),
         ],
     );

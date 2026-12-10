@@ -60,6 +60,10 @@ pub struct LoginProvider {
 fn supported(provider: LoginProviderDescriptor) -> Option<LoginProvider> {
     use LoginProviderTarget::*;
     let method = match provider.target {
+        // Antigravity is OAuth, but the official `agy` CLI owns that OAuth
+        // entirely: there is no scriptable begin/complete pair for it, so a
+        // host driving this API gets an explicit error telling it to run
+        // `agy acp --login` instead. Jcode never performs the flow itself.
         Claude | OpenAi | Gemini | Antigravity | Google => LoginMethod::OAuth,
         Copilot => LoginMethod::DeviceCode,
         ClaudeApiKey | OpenAiApiKey | OpenRouter | Cursor | Jcode => LoginMethod::ApiKey,

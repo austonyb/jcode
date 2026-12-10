@@ -71,6 +71,22 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    // HOPSOFT: Ctrl+O toggles the file picker overlay. Upstream owns Ctrl+T (queue
+    // mode); the model picker owns Ctrl+O (save default), so yield while it is open.
+    if code == KeyCode::Char('o')
+        && modifiers == KeyModifiers::CONTROL
+        && app.inline_interactive_state.is_none()
+    {
+        app.toggle_file_picker().await?;
+        return Ok(());
+    }
+
+    // HOPSOFT: When file picker is visible, it consumes all input
+    if app.file_picker.read().await.visible {
+        app.handle_file_picker_input(code, modifiers).await?;
+        return Ok(());
+    }
+
     if input::handle_scroll_overlay_key(app, code)? {
         return Ok(());
     }

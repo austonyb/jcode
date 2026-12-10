@@ -307,6 +307,20 @@ impl Config {
         Ok(())
     }
 
+    /// Persist `display.tool_call_expansion`, which expands tool rows beyond the
+    /// compact summary (wrapped full bash command and execution time).
+    /// HOPSOFT: fork-only display feature (docs/hopsoft/tool-call-expansion.md).
+    pub fn set_tool_call_expansion(show: bool) -> anyhow::Result<()> {
+        let mut cfg = Self::load_for_update()?;
+        cfg.display.tool_call_expansion = show;
+        cfg.save()?;
+        crate::logging::info(&format!(
+            "Saved display.tool_call_expansion to config: {}",
+            show
+        ));
+        Ok(())
+    }
+
     /// Persist the baked global launch-hotkey mapping.
     ///
     /// Auto-import calls this once with the per-repo chord -> directory layout it

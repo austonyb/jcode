@@ -366,6 +366,8 @@ struct McpPolicyIndex {
     history: HashMap<(String, String), HashSet<String>>,
 }
 
+type ActiveMcpManager = Arc<RwLock<crate::mcp::McpManager>>;
+
 /// Registry of available tools (Arc-wrapped for sharing)
 ///
 /// Clone creates a fresh CompactionManager so each subagent gets independent
@@ -373,6 +375,10 @@ struct McpPolicyIndex {
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    /// The MCP manager behind the currently registered MCP tools. Its owned
+    /// (`shared: false`) clients belong to exactly one session; re-registering
+    /// shuts it down so those processes never cross a session boundary.
+    mcp_manager: Arc<StdRwLock<Option<ActiveMcpManager>>>,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -385,6 +391,7 @@ pub struct Registry {
 pub(super) struct WeakRegistry {
     tools: std::sync::Weak<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
+    mcp_manager: Arc<StdRwLock<Option<ActiveMcpManager>>>,
     skills: Arc<RwLock<SkillRegistry>>,
     compaction: Arc<RwLock<CompactionManager>>,
 }
@@ -394,6 +401,7 @@ impl WeakRegistry {
         Some(Registry {
             tools: self.tools.upgrade()?,
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: Arc::clone(&self.mcp_manager),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         })
@@ -405,6 +413,7 @@ impl Clone for Registry {
         Self {
             tools: self.tools.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: Arc::clone(&self.mcp_manager),
             skills: self.skills.clone(),
             // Each clone gets a fresh CompactionManager to prevent parallel
             // subagents from corrupting each other's message history
@@ -443,6 +452,7 @@ impl Registry {
         WeakRegistry {
             tools: Arc::downgrade(&self.tools),
             mcp_policy: Arc::clone(&self.mcp_policy),
+            mcp_manager: Arc::clone(&self.mcp_manager),
             skills: Arc::clone(&self.skills),
             compaction: Arc::clone(&self.compaction),
         }
@@ -478,6 +488,7 @@ impl Registry {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            mcp_manager: Arc::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
@@ -622,6 +633,7 @@ impl Registry {
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             mcp_policy: Arc::default(),
+            mcp_manager: Arc::default(),
             skills: skills.clone(),
             compaction: compaction.clone(),
         };
@@ -1400,6 +1412,39 @@ impl Registry {
         });
         self.record_mcp_surface(&tools);
         removed
+    }
+
+    /// Swap the active MCP manager, returning the one it replaces.
+    fn replace_mcp_manager(&self, next: Option<ActiveMcpManager>) -> Option<ActiveMcpManager> {
+        let mut slot = self
+            .mcp_manager
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::replace(&mut *slot, next)
+    }
+
+    fn is_active_mcp_manager(&self, manager: &ActiveMcpManager) -> bool {
+        self.mcp_manager
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, manager))
+    }
+
+    /// Whether MCP tools have been registered on this registry.
+    pub fn has_mcp_manager(&self) -> bool {
+        self.mcp_manager
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
+    /// The manager behind the currently registered MCP tools.
+    pub fn active_mcp_manager(&self) -> Option<ActiveMcpManager> {
+        self.mcp_manager
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Register self-dev tools (only for canary/self-dev sessions)

@@ -28,7 +28,28 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
             input
                 .get("command")
                 .and_then(|v| v.as_str())
-                .map(|s| serde_json::Value::String(crate::util::truncate_str(s, 160).to_string()))
+                .map(|s| {
+                    // HOPSOFT: `display.tool_call_expansion` renders the full
+                    // command, so keep (boundedly) more of it than the compact
+                    // one-line summary needs.
+                    let limit = super::hopsoft::tool_call_expansion::stored_bash_command_limit();
+                    serde_json::Value::String(crate::util::truncate_str(s, limit).to_string())
+                })
+                .unwrap_or(serde_json::Value::Null),
+        )]),
+        // HOPSOFT: the nushell MCP evaluator (`nu --mcp`) carries the pipeline
+        // it runs in `input`. The generic arm would drop it, leaving expanded
+        // rows with no command to render, so keep it under the same
+        // expansion-aware limit as a bash command.
+        crate::tui::ui::tools_ui::MCP_NUSHELL_EVALUATE => obj(vec![(
+            "input",
+            input
+                .get("input")
+                .and_then(|v| v.as_str())
+                .map(|s| {
+                    let limit = super::hopsoft::tool_call_expansion::stored_bash_command_limit();
+                    serde_json::Value::String(crate::util::truncate_str(s, limit).to_string())
+                })
                 .unwrap_or(serde_json::Value::Null),
         )]),
         "read" => obj(vec![

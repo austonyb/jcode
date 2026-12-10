@@ -47,6 +47,9 @@ fn api_method_display(raw: &str) -> String {
 
 fn route_method_display(route: &crate::tui::PickerOption) -> String {
     let Some(label) = jcode_provider_core::oauth_account_label(&route.api_method) else {
+        if let Some((_, channel)) = route_spec_channel(&route.provider, &route.api_method) {
+            return channel.to_string();
+        }
         return api_method_display(&route.api_method);
     };
     // Only the catalog identity prefix is authoritative, not later diagnostics.
@@ -65,8 +68,42 @@ fn route_method_display(route: &crate::tui::PickerOption) -> String {
     }
 }
 
+/// Spec prefix (no colon, no `@account` pin) and channel (`oauth`, `proxy`,
+/// `api`) of a route, derived from the routed spec so the picker names routes
+/// exactly as jcode emits them. `None` when the prefix has no channel suffix.
+pub(crate) fn route_spec_channel(
+    provider: &str,
+    api_method: &str,
+) -> Option<(String, &'static str)> {
+    let selection =
+        crate::provider::RouteSelection::from_model_route(&crate::provider::ModelRoute {
+            model: "m".to_string(),
+            provider: provider.to_string(),
+            api_method: api_method.to_string(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        });
+    let spec = selection.routed_model_spec();
+    let (prefix, _) = spec.split_once(':')?;
+    let prefix = prefix.split('@').next().unwrap_or(prefix);
+    let channel = if prefix.ends_with("-oauth") {
+        "oauth"
+    } else if prefix.ends_with("-proxy") {
+        "proxy"
+    } else if prefix.ends_with("-api") {
+        "api"
+    } else {
+        return None;
+    };
+    Some((prefix.to_string(), channel))
+}
+
 fn route_provider_display(provider: &str, api_method: &str) -> String {
-    if crate::provider::ModelRouteApiMethod::parse(api_method).is_openrouter()
+    if let Some((prefix, _)) = route_spec_channel(provider, api_method) {
+        prefix
+    } else if crate::provider::ModelRouteApiMethod::parse(api_method).is_openrouter()
         && provider != "auto"
         && !provider.contains("OpenRouter")
     {
@@ -641,7 +678,10 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         let route = entry.active_option();
         max_model_len = max_model_len.max(display_width(&picker_entry_display_name(entry)));
         if let Some(r) = route {
-            max_provider_len = max_provider_len.max(display_width(r.provider.as_str()));
+            max_provider_len = max_provider_len.max(display_width(&route_provider_display(
+                &r.provider,
+                &r.api_method,
+            )));
             max_via_len = max_via_len.max(display_width(&route_method_display(r)));
         }
         if is_account_picker {

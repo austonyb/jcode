@@ -74,6 +74,19 @@ pub const DEFAULT_SWARM_PROMPT: &str = include_str!("prompt/swarm_prompt.md");
 /// project `./.jcode/swarm-prompt.md`, then global `~/.jcode/swarm-prompt.md`,
 /// then the built-in [`DEFAULT_SWARM_PROMPT`].
 pub fn load_swarm_prompt(working_dir: Option<&Path>) -> String {
+    // HOPSOFT: swarm-prompt-overlay.md files always append after the resolved base.
+    let prompt = crate::hopsoft::swarm_prompt_overlay::append_overlays(
+        load_swarm_prompt_base(working_dir),
+        working_dir,
+    );
+    // HOPSOFT: nested swarm spawning; unchanged unless agents.swarm_max_spawn_depth > 1.
+    crate::hopsoft::nested_swarm::adapt_swarm_prompt(
+        prompt,
+        crate::config::config().agents.swarm_max_spawn_depth,
+    )
+}
+
+fn load_swarm_prompt_base(working_dir: Option<&Path>) -> String {
     let project_dir = working_dir.unwrap_or(Path::new("."));
     let candidates = [
         Some(project_dir.join(".jcode").join("swarm-prompt.md")),

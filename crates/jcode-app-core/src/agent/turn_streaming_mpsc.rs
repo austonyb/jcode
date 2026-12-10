@@ -209,6 +209,20 @@ impl Agent {
             // waiting for the provider stream.
             drop(cache_signature_messages);
             drop(ephemeral_signature_messages);
+
+            // HOPSOFT: Run the fork's `pre_send` hook chain before this request
+            // reaches the provider. A rewrite applies to a local copy only: the
+            // session keeps what the user actually typed, so an injected prefix
+            // cannot accumulate across turns. `TURN_FIRST` lets a hook inject
+            // once per turn instead of on every tool-follow-up request.
+            let pre_send_rewrite = self
+                .apply_pre_send_hook(
+                    send_messages,
+                    Self::pre_send_is_first_request_of_turn(send_messages),
+                )
+                .await?;
+            let send_messages = pre_send_rewrite.as_deref().unwrap_or(send_messages);
+
             let mut keepalive = stream_keepalive_ticker();
             let mut stream = {
                 provider.set_session_id(&self.session.id);

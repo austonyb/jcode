@@ -65,7 +65,8 @@ pub(super) async fn record_processing_completion(
     match result {
         Ok(()) => {
             if let Some(session_id) = done_session {
-                update_member_status_with_report(
+                // HOPSOFT: `waiting` instead of `ready` while spawned members still work.
+                super::super::hopsoft::swarm_waiting::update_turn_end_status_with_report(
                     session_id,
                     "ready",
                     None,

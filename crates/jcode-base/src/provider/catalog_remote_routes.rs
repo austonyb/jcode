@@ -357,10 +357,26 @@ pub(super) fn named_provider_profile_route_for_model_in(
         return None;
     }
     for (profile_name, profile_config) in providers {
-        if !named_provider_profile_routes(profile_name, profile_config)
+        // HOPSOFT: A model belongs to this profile if it is one of the statically declared `models` (or the
+        // `default_model`), OR if the profile's live `/v1/models` catalog lists it. The live-catalog
+        // case is what a gateway with `model_catalog = true` and no curated `models` relies on: without
+        // it, every catalog id containing `/` falls through to the OpenRouter `auto` heuristic and is
+        // routed to a provider the user never configured. The live catalog is cached under the profile
+        // name (its cache namespace), the same source the built-in-profile path reads.
+        let is_static = named_provider_profile_routes(profile_name, profile_config)
             .iter()
-            .any(|route| route.model == model)
-        {
+            .any(|route| route.model == model);
+        let is_live = !is_static
+            && jcode_provider_openrouter::load_disk_cache_entry_for_namespace(profile_name)
+                .is_some_and(|cache| {
+                    let source_matches = cache
+                        .source_api_base
+                        .as_deref()
+                        .and_then(crate::provider_catalog::normalize_api_base)
+                        == crate::provider_catalog::normalize_api_base(&profile_config.base_url);
+                    source_matches && cache.models.iter().any(|m| m.id.trim() == model)
+                });
+        if !is_static && !is_live {
             continue;
         }
         let detail = if profile_config.base_url.trim().is_empty() {

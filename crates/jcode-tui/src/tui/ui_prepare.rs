@@ -477,6 +477,19 @@ fn prepare_active_batch_progress(
             Some(row_width),
             None,
         ));
+
+        // HOPSOFT: tool-call expansion shows a running subcall's full
+        // command (bash, or a nushell MCP pipeline) while it runs, not only
+        // once the batch completes.
+        if tools_ui::show_tool_call_expansion()
+            && let Some(command) = messages::hopsoft::expanded_command(&subcall.tool_call)
+        {
+            lines.extend(messages::hopsoft::render_expanded_command_lines(
+                command,
+                row_width,
+                messages::hopsoft::BATCH_SUBCALL_COMMAND_INDENT,
+            ));
+        }
     }
 
     if hidden_completed > 0 && progress.completed < progress.total {

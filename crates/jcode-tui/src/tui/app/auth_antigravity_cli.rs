@@ -1,5 +1,9 @@
 //! Drive the official `agy acp --login` flow from the TUI. Antigravity chat runs
 //! through `agy`, which owns its own sign-in, so jcode feeds it the pasted code.
+//!
+//! This is the *only* Antigravity sign-in jcode offers. There is no jcode-side
+//! OAuth fallback: without `agy` installed, login fails with instructions to
+//! install it (see `jcode_base::auth::antigravity`).
 
 use super::auth::auth_progress;
 use super::{App, DisplayMessage, PendingLogin};
@@ -9,10 +13,15 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 impl App {
-    /// Use the official CLI's login when available. Returns false to fall back.
-    pub(super) fn try_start_antigravity_cli_login(&mut self) -> bool {
+    /// Sign in to Antigravity through the official `agy` CLI, the only
+    /// supported path. Never falls back to a jcode-implemented OAuth flow.
+    pub(super) fn start_antigravity_login(&mut self) {
         let Some(cli) = crate::auth::antigravity::official_cli_path() else {
-            return false;
+            self.push_display_message(DisplayMessage::error(
+                crate::auth::antigravity::missing_cli_error().to_string(),
+            ));
+            self.set_status_notice("Login: agy not installed");
+            return;
         };
         match spawn(&cli) {
             Ok((auth_url, input)) => {
@@ -37,7 +46,6 @@ impl App {
                 self.set_status_notice("Login: failed");
             }
         }
-        true
     }
 
     pub(super) fn submit_agy_code(&mut self, tx: &mpsc::Sender<String>, input: &str) {

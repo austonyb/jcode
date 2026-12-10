@@ -43,6 +43,7 @@ impl MultiProvider {
             cursor_result,
             bedrock_result,
             compatible_results,
+            _profile_catalogs,
         ) = tokio::join!(
             async {
                 match anthropic {
@@ -97,6 +98,8 @@ impl MultiProvider {
                     (id, refresh_child_catalog(provider.as_ref(), force).await)
                 }
             )),
+            // HOPSOFT: non-active catalog-only gateways have no runtime to prefetch; fetch their `/models` so `/model` lists them.
+            crate::hopsoft::profile_catalog::refresh_stale_profile_catalogs(),
         );
 
         let active_provider = self.active_provider();

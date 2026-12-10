@@ -504,12 +504,12 @@ mod tests {
             (
                 "grok-4.6",
                 route("Grok Build", "grok-build-acp"),
-                "grok-build:grok-4.6",
+                "grok-oauth:grok-4.6",
             ),
             (
                 "grok-build:grok-4.6",
                 route("Grok Build", "grok-build-acp"),
-                "grok-build:grok-4.6",
+                "grok-oauth:grok-4.6",
             ),
         ] {
             let entry = entry(model, route.clone());
@@ -542,7 +542,7 @@ mod tests {
             selection.runtime_key,
             crate::provider::RuntimeKey::GrokBuild
         );
-        assert_eq!(selection.routed_model_spec(), "grok-build:grok-4.6");
+        assert_eq!(selection.routed_model_spec(), "grok-oauth:grok-4.6");
         serde_json::to_string(&selection).expect("Grok Build route selection must serialize");
     }
 }

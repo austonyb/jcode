@@ -24,13 +24,8 @@ pub(crate) enum PendingLogin {
         expected_state: Option<String>,
         redirect_uri: String,
     },
-    /// Waiting for user to paste an Antigravity OAuth callback URL/query.
-    Antigravity {
-        verifier: String,
-        expected_state: String,
-        redirect_uri: String,
-    },
     /// Official `agy acp --login` is running and waiting for the pasted code.
+    /// Antigravity has no other sign-in: jcode implements no OAuth for it.
     AntigravityCli {
         input: std::sync::mpsc::Sender<String>,
     },
@@ -101,9 +96,7 @@ impl PendingLogin {
             Self::ClaudeAccount { .. } => Some(("claude".to_string(), "oauth".to_string())),
             Self::OpenAiAccount { .. } => Some(("openai".to_string(), "oauth".to_string())),
             Self::Gemini { .. } => Some(("gemini".to_string(), "oauth".to_string())),
-            Self::Antigravity { .. } | Self::AntigravityCli { .. } => {
-                Some(("antigravity".to_string(), "oauth".to_string()))
-            }
+            Self::AntigravityCli { .. } => Some(("antigravity".to_string(), "oauth".to_string())),
             Self::AutoApiKey | Self::ApiKeyChooseProvider { .. } => {
                 Some(("api-key".to_string(), "api_key".to_string()))
             }

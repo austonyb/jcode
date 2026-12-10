@@ -184,6 +184,8 @@ pub(crate) fn configure_provider_profile(
             input: Vec::new(),
         }],
         extra_body: None,
+        session_affinity_header: None,
+        session_affinity_body_field: None,
         supports_reasoning_effort: None,
         disable_reasoning_heuristics: false,
     };

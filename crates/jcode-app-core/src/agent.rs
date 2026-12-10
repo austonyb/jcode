@@ -5,6 +5,8 @@ mod cache_monitor_tests;
 mod compaction;
 mod conversation_reset;
 mod environment;
+// HOPSOFT: fork extensions to Agent (pre_send hook wiring)
+mod hopsoft;
 mod idle_hibernation;
 mod inline_tail;
 mod interrupts;

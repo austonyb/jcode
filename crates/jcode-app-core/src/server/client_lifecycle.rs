@@ -1349,6 +1349,7 @@ pub(super) async fn handle_client(
                         &event_counter,
                         &swarm_event_tx,
                         &client_event_tx,
+                        &mcp_pool,
                     ),
                 )
                 .await;
@@ -1713,6 +1714,8 @@ pub(super) async fn handle_client(
                             &soft_interrupt_queues,
                         )
                         .await;
+                        // HOPSOFT: a new session takes its `.ai.models.toml` `primary` model.
+                        if provisional_session { super::hopsoft::project_models::apply_project_default_model(&agent).await; }
                     }
                 } else {
                     if provisional_session {
@@ -1745,6 +1748,8 @@ pub(super) async fn handle_client(
                         &soft_interrupt_queues,
                     )
                     .await;
+                    // HOPSOFT: a new session takes its `.ai.models.toml` `primary` model.
+                    if provisional_session { super::hopsoft::project_models::apply_project_default_model(&agent).await; }
                     // No catalog dedup baseline here. A fresh subscribe sends
                     // no catalog to the client (History does, and GetHistory
                     // records the baseline right after). Building the snapshot

@@ -552,7 +552,7 @@ fn grok_build_route_selection_is_a_first_class_runtime() {
     });
     assert_eq!(selection.runtime_key, RuntimeKey::GrokBuild);
     assert_eq!(selection.runtime_key.stable_id(), "grok-build");
-    assert_eq!(selection.routed_model_spec(), "grok-build:grok-4.6");
+    assert_eq!(selection.routed_model_spec(), "grok-oauth:grok-4.6");
 
     let prefixed = RouteSelection::from_model_route(&ModelRoute {
         model: "grok-build:grok-4.6".to_string(),
@@ -563,7 +563,7 @@ fn grok_build_route_selection_is_a_first_class_runtime() {
         cheapness: None,
         usage: None,
     });
-    assert_eq!(prefixed.routed_model_spec(), "grok-build:grok-4.6");
+    assert_eq!(prefixed.routed_model_spec(), "grok-oauth:grok-4.6");
 }
 
 #[test]
@@ -614,4 +614,11 @@ fn antigravity_acp_switch_preserves_runtime_for_shared_model_names() {
         RuntimeKey::from_api_method(&ModelRouteApiMethod::parse("acp"), "Other Agent"),
         RuntimeKey::Antigravity
     );
+}
+
+#[test]
+fn grok_oauth_is_canonical_and_grok_build_is_a_legacy_alias() {
+    for input in ["grok-4.6", "grok-oauth:grok-4.6", "grok-build:grok-4.6"] {
+        assert_eq!(grok_build_model_spec(input), "grok-oauth:grok-4.6");
+    }
 }

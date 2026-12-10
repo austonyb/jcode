@@ -646,6 +646,21 @@ impl MultiProvider {
         });
     }
 
+    /// Install the Grok Build compatible profile when a cached login exists and
+    /// it is not installed yet. Shared by post-login hot init and route
+    /// building so a fresh server lists Grok routes without activation.
+    pub(super) fn ensure_grok_build_profile_installed(&self) {
+        let registry = ProviderRegistry::new(self);
+        if crate::auth::grok_build::has_cached_login()
+            && registry.compatible_profile(GROK_BUILD_PROFILE_ID).is_none()
+            && let Some(grok) =
+                external::instantiate_expected_external_provider(external::GROK_BUILD_RUNTIME)
+        {
+            crate::logging::info("Initialized Grok Build provider from cached login");
+            registry.install_compatible_profile(GROK_BUILD_PROFILE_ID, grok);
+        }
+    }
+
     pub(super) fn spawn_anthropic_catalog_refresh_if_needed(&self) {
         let api_stale = anthropic::load_anthropic_api_key().is_ok()
             && should_refresh_anthropic_model_catalog_for_scope(

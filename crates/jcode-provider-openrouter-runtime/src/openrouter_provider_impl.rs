@@ -19,6 +19,16 @@ fn canonical_input_parts(request: &Value) -> (&[Value], Option<&Value>, Option<&
 
 #[async_trait]
 impl Provider for OpenRouterProvider {
+    fn set_session_id(&self, session_id: &str) {
+        if session_id.is_empty() {
+            return;
+        }
+        *self
+            .bound_session_id
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session_id.to_owned());
+    }
+
     fn runtime_display_name(&self) -> String {
         OpenRouterProvider::runtime_display_name(self)
     }
@@ -264,6 +274,7 @@ impl Provider for OpenRouterProvider {
                 }
             }
         }
+        self.apply_session_affinity_body_field(&mut request);
 
         let (message_items, system_value, tools_value, tool_count) =
             canonical_input_parts(&request);
@@ -304,6 +315,7 @@ impl Provider for OpenRouterProvider {
         let auth = (self.auth)()?;
         let send_openrouter_headers = self.send_openrouter_headers;
         let conversation_id = self.conversation_id.clone();
+        let session_affinity = self.session_affinity();
         let request_for_retries = request;
         let model_for_stream = model.clone();
         let provider_pin = Arc::clone(&self.provider_pin);
@@ -324,6 +336,7 @@ impl Provider for OpenRouterProvider {
                 auth,
                 send_openrouter_headers,
                 conversation_id,
+                session_affinity,
                 request_for_retries,
                 false,
                 tx,
@@ -833,7 +846,13 @@ impl Provider for OpenRouterProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(Self {
+        Arc::new(self.fork_concrete())
+    }
+}
+
+impl OpenRouterProvider {
+    pub(crate) fn fork_concrete(&self) -> Self {
+        Self {
             client: self.client.clone(),
             model: Arc::new(RwLock::new(
                 self.model.try_read().map(|m| m.clone()).unwrap_or_default(),
@@ -855,8 +874,13 @@ impl Provider for OpenRouterProvider {
             static_image_input_support: self.static_image_input_support.clone(),
             send_openrouter_headers: self.send_openrouter_headers,
             // A fork is a new conversation (new session or subagent), so it
-            // gets its own stable id.
+            // gets its own stable id. Its agent rebinds the session id;
+            // sharing the parent's binding would put both sessions in one
+            // affinity bucket.
             conversation_id: new_conversation_id(),
+            bound_session_id: Arc::default(),
+            session_affinity_header: self.session_affinity_header.clone(),
+            session_affinity_body_field: self.session_affinity_body_field.clone(),
             models_cache: Arc::clone(&self.models_cache),
             model_catalog_refresh: Arc::clone(&self.model_catalog_refresh),
             provider_routing: Arc::new(RwLock::new(
@@ -873,11 +897,50 @@ impl Provider for OpenRouterProvider {
             )),
             endpoints_cache: Arc::clone(&self.endpoints_cache),
             endpoint_refresh: Arc::clone(&self.endpoint_refresh),
-        })
+        }
     }
 }
 
 impl OpenRouterProvider {
+    /// The affinity header and its value for this request: the bound jcode
+    /// session id, or this instance's conversation id before any binding.
+    pub(crate) fn session_affinity(&self) -> Option<(reqwest::header::HeaderName, String)> {
+        let header = resolve_session_affinity_header(
+            self.session_affinity_header.as_deref(),
+            &self.api_base,
+        )?;
+        Some((header, self.session_affinity_key()))
+    }
+
+    /// The bound jcode session id, or this instance's conversation id before any binding.
+    fn session_affinity_key(&self) -> String {
+        self.bound_session_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .unwrap_or_else(|| self.conversation_id.clone())
+    }
+
+    /// Set the profile's `session_affinity_body_field` to the same id the
+    /// affinity header carries, for providers that key cache by body
+    /// (DeepInfra `prompt_cache_key`). Runs after `extra_body`, so it wins.
+    pub(crate) fn apply_session_affinity_body_field(&self, request: &mut Value) {
+        let Some(field) = self
+            .session_affinity_body_field
+            .as_deref()
+            .map(str::trim)
+            .filter(|field| !field.is_empty())
+        else {
+            return;
+        };
+        if let Some(request_obj) = request.as_object_mut() {
+            request_obj.insert(
+                field.to_string(),
+                Value::String(self.session_affinity_key()),
+            );
+        }
+    }
+
     async fn complete_azure_responses(
         &self,
         messages: &[Message],
@@ -937,6 +1000,7 @@ impl OpenRouterProvider {
         let client = self.client.clone();
         let api_base = self.api_base.clone();
         let conversation_id = self.conversation_id.clone();
+        let session_affinity = self.session_affinity();
         let provider_pin = Arc::clone(&self.provider_pin);
         tokio::spawn(async move {
             if tx
@@ -954,6 +1018,7 @@ impl OpenRouterProvider {
                 auth,
                 false,
                 conversation_id,
+                session_affinity,
                 request,
                 true,
                 tx,

@@ -779,8 +779,8 @@ impl Tool for CommunicateTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let mut params: CommunicateInput = serde_json::from_value(input)?;
-        crate::config::config()
-            .agents
+        // HOPSOFT: validate against the session's project policy, not only the global one.
+        crate::hopsoft::project_models::agents_for_dir(ctx.working_dir.as_deref())
             .validate_swarm_model_request(params.model.as_deref())
             .map_err(anyhow::Error::msg)?;
 

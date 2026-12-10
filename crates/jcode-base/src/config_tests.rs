@@ -419,10 +419,14 @@ fn hooks_config_defaults_and_parses_from_toml() {
     assert_eq!(defaults.session_end, None);
     assert_eq!(defaults.pre_tool, None);
     assert_eq!(defaults.post_tool, None);
+    // HOPSOFT: fork-only pre_send defaults
+    assert_eq!(defaults.pre_send, None);
     assert_eq!(defaults.pre_tool_timeout_ms, 5000);
+    assert_eq!(defaults.pre_send_timeout_ms, 5000);
 
+    // HOPSOFT: the pre_send keys in this TOML are fork-only
     let cfg: Config = toml::from_str(
-        "[hooks]\nturn_start = \"notify-start\"\nturn_end = \"notify-turn\"\npre_tool = \"~/bin/policy\"\npre_tool_timeout_ms = 1500\n",
+        "[hooks]\nturn_start = \"notify-start\"\nturn_end = \"notify-turn\"\npre_tool = \"~/bin/policy\"\npre_tool_timeout_ms = 1500\npre_send = \"~/bin/pre-send-policy\"\npre_send_timeout_ms = 900\n",
     )
     .expect("hooks config should parse");
     assert_eq!(
@@ -438,6 +442,11 @@ fn hooks_config_defaults_and_parses_from_toml() {
         Some("~/bin/policy")
     );
     assert_eq!(cfg.hooks.pre_tool_timeout_ms, 1500);
+    assert_eq!(
+        cfg.hooks.pre_send.as_ref().and_then(HookCommands::first),
+        Some("~/bin/pre-send-policy")
+    );
+    assert_eq!(cfg.hooks.pre_send_timeout_ms, 900);
 
     let cfg: Config = toml::from_str(
         "[hooks]\nturn_end = [\"notify-one --direct\", \"notify-two 'quoted arg'\"]\npre_tool = [\"policy-a\", \"policy-b\"]\n",
@@ -473,9 +482,15 @@ fn test_env_override_lifecycle_hooks() {
     let _guard = crate::storage::lock_test_env();
     let prev_turn_end = jcode_env::var_os("JCODE_HOOK_TURN_END");
     let prev_timeout = jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS");
+    // HOPSOFT: fork-only pre_send env vars
+    let prev_pre_send = jcode_env::var_os("JCODE_HOOK_PRE_SEND");
+    let prev_pre_send_timeout = jcode_env::var_os("JCODE_HOOK_PRE_SEND_TIMEOUT_MS");
 
     crate::env::set_var("JCODE_HOOK_TURN_END", "my-notifier --fast");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", "250");
+    // HOPSOFT
+    crate::env::set_var("JCODE_HOOK_PRE_SEND", "my-pre-send-policy");
+    crate::env::set_var("JCODE_HOOK_PRE_SEND_TIMEOUT_MS", "750");
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
     assert_eq!(
@@ -483,6 +498,11 @@ fn test_env_override_lifecycle_hooks() {
         Some("my-notifier --fast")
     );
     assert_eq!(cfg.hooks.pre_tool_timeout_ms, 250);
+    assert_eq!(
+        cfg.hooks.pre_send.as_ref().and_then(HookCommands::first),
+        Some("my-pre-send-policy")
+    );
+    assert_eq!(cfg.hooks.pre_send_timeout_ms, 750);
 
     // Empty env value disables a config-file hook.
     crate::env::set_var("JCODE_HOOK_TURN_END", " ");
@@ -504,6 +524,8 @@ fn test_env_override_lifecycle_hooks() {
 
     restore_env_var("JCODE_HOOK_TURN_END", prev_turn_end);
     restore_env_var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", prev_timeout);
+    restore_env_var("JCODE_HOOK_PRE_SEND", prev_pre_send);
+    restore_env_var("JCODE_HOOK_PRE_SEND_TIMEOUT_MS", prev_pre_send_timeout);
 }
 
 #[test]

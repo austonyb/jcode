@@ -100,6 +100,7 @@ impl Config {
 **Agent models:**
 - Swarm / subagent: {}
 - Swarm spawn mode: {}
+- Swarm max spawn depth: {}
 - Swarm root effort: {}
 - Spawn hook: {}
 - Review: {}
@@ -285,6 +286,10 @@ impl Config {
                 .as_deref()
                 .unwrap_or("(inherit current session)"),
             self.agents.swarm_spawn_mode.as_str(),
+            // HOPSOFT: nested swarm spawning; show the effective (clamped) value.
+            crate::hopsoft::nested_swarm::effective_max_spawn_depth(
+                self.agents.swarm_max_spawn_depth
+            ),
             self.agents.root_effort_for_swarm(),
             self.terminal
                 .spawn_hook

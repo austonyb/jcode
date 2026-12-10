@@ -416,7 +416,6 @@ def run_tool(spec: ToolSpec, sessions: int, cwd: Path, timeout_s: float, settle_
             for auth_name in (
                 "anthropic-auth.json",
                 "openai-auth.json",
-                "antigravity_oauth.json",
                 "gemini_oauth.json",
                 "config.toml",
             ):

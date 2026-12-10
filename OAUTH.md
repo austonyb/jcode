@@ -406,6 +406,10 @@ J-Code includes these provider integrations:
 
 Cursor uses jcode's native HTTPS transport. Copilot uses GitHub device-flow auth.
 Antigravity uses the official `agy` runtime, which owns its OAuth login.
+`agy` is the **only** way jcode authenticates Antigravity.
+Jcode implements no Antigravity OAuth client,
+stores no Antigravity credential,
+and imports none.
 
 ### Cursor
 - Login: `jcode login --provider cursor`
@@ -450,6 +454,20 @@ Setup:
 4. Select Antigravity with `/model` or `--provider antigravity`.
 
 Set `JCODE_ANTIGRAVITY_CLI_PATH` to override the executable path (default `agy`).
+
+Sign-in is `agy`'s alone.
+`jcode login --provider antigravity` and `/login` in the TUI both run `agy acp --login`
+and forward the code you paste.
+When `agy` is not installed,
+login fails and tells you to install it.
+Jcode has no authorization URL of its own for Antigravity,
+no loopback callback,
+no token exchange or refresh,
+no token file,
+and no `--print-auth-url` or `--complete` scriptable flow.
+Antigravity OAuth tokens are never imported from other tools.
+Credentials live wherever `agy` keeps them,
+and access is revoked through `agy` or your Google account.
 Jcode supplies the current workspace and user input through ACP, not its own
 inference system prompt, tools, memory injections, or automatic continuations.
 The Antigravity agent owns conversation state and executes its own tools.
@@ -473,9 +491,13 @@ permissions in the official runtime as needed. Stopping a task does not roll
 back changes its agent already made. Failed tasks are not automatically
 replayed, because native tool actions may already have occurred.
 
-Native Antigravity OAuth tokens previously saved by Jcode are not migrated or
-deleted, and are not used by ACP. The old direct internal-API completion path
-is removed. Installing ACP does not lift an account suspension.
+Native Antigravity OAuth tokens previously saved by Jcode in
+`~/.jcode/antigravity_oauth.json` are not migrated, read, refreshed, or deleted.
+Nothing in jcode loads them any more,
+so you can remove that file yourself.
+The old direct internal-API completion path is removed,
+along with its credentialed catalog and project lookups.
+Installing ACP does not lift an account suspension.
 
 Official documentation:
 - https://antigravity.google/docs/cli/acp/

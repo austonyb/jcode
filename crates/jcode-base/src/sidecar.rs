@@ -165,7 +165,15 @@ impl Sidecar {
 
     pub fn for_session(session: &crate::session::Session) -> Self {
         let model = session
-            .effective_agent_model("memory", crate::config::Config::load().agents.memory_model);
+            // HOPSOFT: `.ai.models.toml` `background` sets the memory model per project.
+            .effective_agent_model(
+                "memory",
+                crate::hopsoft::project_models::for_dir(
+                    session.working_dir.as_deref().map(std::path::Path::new),
+                )
+                .apply_agents(&crate::config::Config::load().agents)
+                .memory_model,
+            );
         let inherit = model.as_deref() == Some("inherit");
         let model = if inherit {
             session.model.clone()

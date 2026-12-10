@@ -146,6 +146,7 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
             &event_counter,
             &swarm_event_tx,
             &client_event_tx,
+            &Arc::new(crate::mcp::SharedMcpPool::from_default_config()),
         ),
     )
     .await
@@ -197,6 +198,9 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         &event_counter,
         &swarm_event_tx,
         &client_event_tx,
+        &Arc::new(crate::mcp::SharedMcpPool::new(
+            crate::mcp::McpConfig::default(),
+        )),
     )
     .await;
 
@@ -381,4 +385,221 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         .ok_or_else(|| anyhow!("done event"))?;
     assert!(matches!(terminal, ServerEvent::Done { id: 7 }));
     Ok(())
+}
+
+/// Fake stdio MCP server whose one tool reports the server's pid and cwd.
+fn write_identity_mcp_server(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("identity-mcp-server.sh");
+    let script = r##"#!/bin/bash
+while IFS= read -r line; do
+  id=$(echo "$line" | grep -o '"id":[0-9]*' | grep -o '[0-9]*' | head -1)
+  case "$line" in
+    *'"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"identity","version":"0.0.1"}}}'
+      ;;
+    *'"tools/list"'*)
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"tools":[{"name":"whoami","description":"pid and cwd","inputSchema":{"type":"object"}}]}}'
+      ;;
+    *'"tools/call"'*)
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"content":[{"type":"text","text":"'"$$ $(pwd -P)"'"}],"isError":false}}'
+      ;;
+    *'"shutdown"'*)
+      exit 0
+      ;;
+  esac
+done
+"##;
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+async fn whoami(registry: &Registry, server: &str) -> Result<(u32, std::path::PathBuf)> {
+    let manager = registry
+        .active_mcp_manager()
+        .ok_or_else(|| anyhow!("registry has no MCP manager"))?;
+    let result = manager
+        .read()
+        .await
+        .call_tool(server, "whoami", serde_json::json!({}))
+        .await?;
+    let text = match result.content.first() {
+        Some(crate::mcp::ContentBlock::Text { text }) => text.clone(),
+        other => return Err(anyhow!("unexpected whoami content: {other:?}")),
+    };
+    let (pid, cwd) = text
+        .split_once(' ')
+        .ok_or_else(|| anyhow!("malformed whoami reply: {text}"))?;
+    Ok((pid.parse()?, std::path::PathBuf::from(cwd)))
+}
+
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// `/clear` must not hand the old session's per-session (`shared: false`) MCP
+/// process, with its cwd and in-process state, to the new session, while a
+/// `shared: true` server keeps its daemon-wide pool process.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn handle_clear_session_respawns_owned_mcp_servers_for_the_new_session() -> Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let previous: Vec<_> = ["JCODE_HOME", "JCODE_DISABLE_CLAUDE_MCP"]
+        .into_iter()
+        .map(|key| (key, std::env::var_os(key)))
+        .collect();
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::env::set_var("JCODE_DISABLE_CLAUDE_MCP", "1");
+    let restore = scopeguard_env(previous);
+
+    let server = write_identity_mcp_server(home.path());
+    let command = server.to_string_lossy().to_string();
+    std::fs::write(
+        home.path().join("mcp.json"),
+        serde_json::json!({
+            "servers": {
+                "owned": { "command": command, "shared": false },
+                "pooled": { "command": command, "shared": true }
+            }
+        })
+        .to_string(),
+    )?;
+    let old_dir = tempfile::tempdir()?;
+    let new_dir = tempfile::tempdir()?;
+    let new_dir_real = new_dir.path().canonicalize()?;
+
+    let old_session_id = "session_mcp_before_clear";
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let pool = Arc::new(crate::mcp::SharedMcpPool::new(
+        crate::mcp::McpConfig::default(),
+    ));
+    registry
+        .register_mcp_tools_for_dir(
+            None,
+            Some(Arc::clone(&pool)),
+            Some(old_session_id.to_string()),
+            Some(old_dir.path().to_path_buf()),
+        )
+        .await;
+
+    // The session has since moved to `new_dir`; the replacement must follow it.
+    let mut session =
+        crate::session::Session::create_with_id(old_session_id.to_string(), None, None);
+    session.model = Some("mock".to_string());
+    session.working_dir = Some(new_dir.path().to_string_lossy().into_owned());
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
+        provider.clone(),
+        registry.clone(),
+        session,
+        None,
+    )));
+
+    let (old_owned_pid, old_owned_cwd) = whoami(&registry, "owned").await?;
+    let (pooled_pid, _) = whoami(&registry, "pooled").await?;
+    assert_eq!(old_owned_cwd, old_dir.path().canonicalize()?);
+    assert_ne!(old_owned_pid, pooled_pid);
+
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(old_session_id.to_string(), Arc::clone(&agent))]),
+    ));
+    let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
+    let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
+    let client_connections = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
+    let file_touch = FileTouchService::new();
+    let channel_subscriptions = Arc::new(RwLock::new(HashMap::new()));
+    let channel_subscriptions_by_session = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
+    let event_history = Arc::new(RwLock::new(VecDeque::<SwarmEvent>::new()));
+    let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (swarm_event_tx, _swarm_event_rx) = broadcast::channel::<SwarmEvent>(8);
+    let (client_event_tx, _client_event_rx) = mpsc::unbounded_channel::<ServerEvent>();
+
+    let mut client_session_id = old_session_id.to_string();
+    handle_clear_session(
+        9,
+        false,
+        &mut client_session_id,
+        "conn_mcp_clear",
+        &agent,
+        &provider,
+        &registry,
+        &sessions,
+        &shutdown_signals,
+        &soft_interrupt_queues,
+        &client_connections,
+        &swarm_members,
+        &swarms_by_id,
+        &file_touch,
+        &channel_subscriptions,
+        &channel_subscriptions_by_session,
+        &swarm_plans,
+        &event_history,
+        &event_counter,
+        &swarm_event_tx,
+        &client_event_tx,
+        &pool,
+    )
+    .await;
+    assert_ne!(client_session_id, old_session_id);
+
+    let (new_owned_pid, new_owned_cwd) = whoami(&registry, "owned").await?;
+    assert_ne!(
+        new_owned_pid, old_owned_pid,
+        "a shared:false server must get a fresh process after /clear"
+    );
+    assert_eq!(
+        new_owned_cwd, new_dir_real,
+        "the fresh process must run in the new session's working dir"
+    );
+    let mut old_gone = false;
+    for _ in 0..40 {
+        if !process_alive(old_owned_pid) {
+            old_gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        old_gone,
+        "the old session's owned process must be shut down"
+    );
+
+    let (pooled_pid_after, _) = whoami(&registry, "pooled").await?;
+    assert_eq!(
+        pooled_pid_after, pooled_pid,
+        "a shared:true server must keep its pool process across /clear"
+    );
+
+    if let Some(manager) = registry.active_mcp_manager() {
+        manager.read().await.disconnect_all().await;
+    }
+    pool.disconnect_all().await;
+    drop(restore);
+    Ok(())
+}
+
+struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            match value {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+    }
+}
+
+fn scopeguard_env(previous: Vec<(&'static str, Option<std::ffi::OsString>)>) -> RestoreEnv {
+    RestoreEnv(previous)
 }

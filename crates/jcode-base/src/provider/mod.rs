@@ -1482,15 +1482,7 @@ impl MultiProvider {
                 Some(Arc::new(new_bedrock_provider()));
         }
 
-        let registry = ProviderRegistry::new(self);
-        if crate::auth::grok_build::has_cached_login()
-            && registry.compatible_profile(GROK_BUILD_PROFILE_ID).is_none()
-            && let Some(grok) =
-                external::instantiate_expected_external_provider(external::GROK_BUILD_RUNTIME)
-        {
-            crate::logging::info("Hot-initialized Grok Build provider after login");
-            registry.install_compatible_profile(GROK_BUILD_PROFILE_ID, grok);
-        }
+        self.ensure_grok_build_profile_installed();
 
         if let Some(anthropic) = self.anthropic_provider() {
             self.spawn_post_auth_model_refresh(anthropic, "Anthropic");
@@ -2114,7 +2106,10 @@ impl Provider for MultiProvider {
             }
         }
 
-        if let Some(target_model) = requested_model.strip_prefix("grok-build:") {
+        if let Some(target_model) = requested_model
+            .strip_prefix("grok-oauth:")
+            .or_else(|| requested_model.strip_prefix("grok-build:"))
+        {
             let target_model = target_model.trim();
             if target_model.is_empty() {
                 anyhow::bail!("Grok Build model cannot be empty");

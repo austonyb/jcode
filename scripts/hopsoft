@@ -1,0 +1,220 @@
+#!/usr/bin/env nu
+
+# Hopsoft Fork - Unified Tooling
+# HOPSOFT: part of the hopsoft fork's tooling, isolated from upstream scripts/.
+#
+# Self-contained by design: helpers are inlined so `scripts/hopsoft` works as a
+# direct executable (`scripts/hopsoft install`) with no module resolution and
+# no cwd dependence. The old scripts/hopsoft/ directory was replaced by this
+# file because a path cannot be both a directory and an executable.
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+# Select the cargo profile from CLI flags.
+def select-profile [
+    lto: bool   # release-lto profile requested
+    dev: bool   # selfdev profile requested
+]: nothing -> string {
+    if $lto {
+        "release-lto"
+    } else if $dev {
+        "selfdev"
+    } else {
+        "release"
+    }
+}
+
+# Gather git metadata used for the build banner and version directory name.
+def git-metadata []: nothing -> record {
+    let git_hash = try { ^git rev-parse --short HEAD | str trim } catch { "" }
+    let git_date = try { ^git log -1 --format=%ci | str trim } catch { "" }
+    let git_dirty = try {
+        if (^git status --porcelain | str trim | is-empty) { "0" } else { "1" }
+    } catch { "0" }
+    { hash: $git_hash, date: $git_date, dirty: $git_dirty }
+}
+
+# Compute the version directory name from git metadata (timestamp fallback).
+def version-hash []: nothing -> string {
+    let git = git-metadata
+    if ($git.hash | is-not-empty) {
+        if $git.dirty == "1" { $"($git.hash)-dirty" } else { $git.hash }
+    } else {
+        date now | format date "%Y%m%d%H%M%S"
+    }
+}
+
+# Run cargo build for the profile and verify the binary's git identity.
+# Returns the path to the built binary; errors on any failure.
+# Note: cargo output is buffered by `complete` and shown only on failure.
+def run-build [
+    profile: string     # cargo profile to build
+    repo_root: string   # repository root containing Cargo.toml
+]: nothing -> string {
+    let build_msg = match $profile {
+        "release-lto" => "🔨 Building with LTO (this takes a few minutes)..."
+        "release"     => "🔨 Building fast release profile (no LTO)..."
+        "selfdev"     => "🔨 Building development profile (selfdev)..."
+        _             => $"🔨 Building with profile: ($profile)..."
+    }
+    print $build_msg
+
+    let git = git-metadata
+
+    # Run the build, capturing exit code and stderr via `complete`
+    print $"Building in ($repo_root)..."
+    let build_result = if ($git.hash | is-not-empty) {
+        with-env {
+            JCODE_BUILD_GIT_HASH: $git.hash,
+            JCODE_BUILD_GIT_DATE: $git.date,
+            JCODE_BUILD_GIT_DIRTY: $git.dirty,
+        } {
+            ^cargo build --profile $profile --manifest-path $"($repo_root)/Cargo.toml" | complete
+        }
+    } else {
+        ^cargo build --profile $profile --manifest-path $"($repo_root)/Cargo.toml" | complete
+    }
+
+    if $build_result.exit_code != 0 {
+        print $build_result.stderr
+        error make { msg: "❌ Build failed" }
+    }
+
+    let bin_path = $"($repo_root)/target/($profile)/jcode"
+
+    if not ($bin_path | path exists) {
+        error make { msg: $"❌ Release binary not found: ($bin_path)" }
+    }
+
+    # Verify the binary reports the expected git identity
+    if ($git.hash | is-not-empty) {
+        let expected_identity = if $git.dirty == "1" {
+            $"($git.hash), dirty"
+        } else {
+            $git.hash
+        }
+
+        let version_output = (^$bin_path --version | str trim)
+        if not ($version_output | str contains $expected_identity) {
+            error make { msg: $"❌ Release binary does not report expected git identity: ($expected_identity). Got: ($version_output)" }
+        }
+        print $"✓ Binary verified: ($version_output)"
+    }
+
+    $bin_path
+}
+
+# Install a built binary into ~/.jcode/builds/versions/<hash>/ and update the
+# stable/current/launcher symlinks.
+def run-install [
+    profile: string   # cargo profile that was built
+    bin_path: string  # path to the built binary
+]: nothing -> nothing {
+    let builds_dir = $"($env.HOME)/.jcode/builds"
+    let vhash = (version-hash)
+
+    let version_dir = $"($builds_dir)/versions/($vhash)"
+    let stable_dir = $"($builds_dir)/stable"
+    let current_dir = $"($builds_dir)/current"
+    let local_bin = $"($env.HOME)/.local/bin"
+
+    # Create directories (nu's mkdir creates parents by default)
+    mkdir $version_dir $stable_dir $current_dir $local_bin
+
+    # Install binary
+    print $"📦 Installing to ($version_dir)/jcode..."
+    ^install -m 755 $bin_path $"($version_dir)/jcode"
+
+    # Update symlinks
+    print "🔗 Updating symlinks..."
+    ^ln -sfn $"($version_dir)/jcode" $"($stable_dir)/jcode"
+    ^ln -sfn $"($version_dir)/jcode" $"($current_dir)/jcode"
+
+    # Update version markers
+    $vhash | save --force $"($builds_dir)/stable-version"
+    $vhash | save --force $"($builds_dir)/current-version"
+
+    # Update launcher symlink (only if missing)
+    if not ($"($local_bin)/jcode" | path exists) {
+        ^ln -sfn $"($current_dir)/jcode" $"($local_bin)/jcode"
+    }
+
+    print ""
+    print "✅ Installation complete!"
+    print ""
+    print $"   Profile:  ($profile)"
+    print $"   Version:  ($vhash)"
+    print $"   Binary:   ($version_dir)/jcode"
+    print $"   Launcher: ($local_bin)/jcode"
+    print ""
+    print "🎉 Run 'jcode' to use your hopsoft build!"
+    print ""
+    print "📝 Hopsoft customizations included:"
+    print "   • File picker (Ctrl+T) with fuzzy search"
+    print "   • Searches CWD + ~/.agents/{disciplines,frameworks,skills}"
+    print "   • All code isolated in hopsoft/ directories"
+    print ""
+}
+
+# ---------------------------------------------------------------------------
+# Entry points
+# ---------------------------------------------------------------------------
+
+# Hopsoft fork tooling for jcode.
+#
+# Build, install, and maintain the hopsoft customization lane.
+#
+# Examples:
+#   scripts/hopsoft build --dev     # fast dev build, no install
+#   scripts/hopsoft install         # release build + install
+#   scripts/hopsoft install --lto   # optimized build + install
+def main [] {
+    print "Hopsoft fork tooling for jcode."
+    print ""
+    print "Subcommands:"
+    print "  build [--lto|--dev]    Build jcode without installing"
+    print "  install [--lto|--dev]  Build and install into ~/.jcode/builds"
+    print ""
+    print "Run 'scripts/hopsoft <subcommand> --help' for details."
+}
+
+# Build the hopsoft fork of jcode without installing.
+#
+# Builds with the chosen profile and verifies the binary's git identity.
+#
+# Examples:
+#   scripts/hopsoft build           # release build (fast, production-ready)
+#   scripts/hopsoft build --lto     # release-lto build (slow, most optimized)
+#   scripts/hopsoft build --dev     # selfdev build (fastest, for testing)
+def "main build" [
+    --lto   # Use release-lto profile: maximum optimization, slow build (~8min)
+    --dev   # Use selfdev profile: minimal optimization, fast build, debug symbols
+] {
+    let profile = (select-profile $lto $dev)
+    let bin_path = (run-build $profile (pwd))
+
+    print ""
+    print $"✅ Build complete: ($bin_path)"
+    print ""
+}
+
+# Build and install the hopsoft fork of jcode.
+#
+# Builds with the chosen profile, verifies the binary's git identity,
+# installs into ~/.jcode/builds/versions/<hash>/, and updates the
+# stable/current/launcher symlinks.
+#
+# Examples:
+#   scripts/hopsoft install           # release build (fast, production-ready)
+#   scripts/hopsoft install --lto     # release-lto build (slow, most optimized)
+#   scripts/hopsoft install --dev     # selfdev build (fastest, for testing)
+def "main install" [
+    --lto   # Use release-lto profile: maximum optimization, slow build (~8min)
+    --dev   # Use selfdev profile: minimal optimization, fast build, debug symbols
+] {
+    let profile = (select-profile $lto $dev)
+    let bin_path = (run-build $profile (pwd))
+    run-install $profile $bin_path
+}

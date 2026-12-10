@@ -40,7 +40,8 @@ const PAYLOAD_ENV_LIMIT: usize = 16 * 1024;
 /// Maximum bytes of tool input JSON exported to the pre_tool gate.
 const TOOL_INPUT_ENV_LIMIT: usize = 16 * 1024;
 /// Maximum chars of hook stderr used as a block reason.
-const BLOCK_REASON_LIMIT: usize = 2000;
+// HOPSOFT: pub(crate) so hopsoft::pre_send can share the limit
+pub(crate) const BLOCK_REASON_LIMIT: usize = 2000;
 /// Maximum bytes of `post_tool_feedback` stdout appended to a tool result,
 /// per hook command.
 const FEEDBACK_LIMIT: usize = 8 * 1024;
@@ -176,7 +177,7 @@ fn parse_gate_stdout(stdout: &str) -> CommandVerdict {
 #[derive(Debug, Clone)]
 pub struct HookEvent {
     /// Event name: "turn_start", "turn_end", "session_start", "session_end",
-    /// "post_tool".
+    /// "post_tool", "pre_tool", "pre_send".
     pub event: &'static str,
     pub session_id: Option<String>,
     pub cwd: Option<String>,
@@ -236,6 +237,8 @@ pub fn hook_commands(event: &str) -> Vec<String> {
         "pre_tool" => hooks.pre_tool.as_ref(),
         "post_tool" => hooks.post_tool.as_ref(),
         "post_tool_feedback" => hooks.post_tool_feedback.as_ref(),
+        // HOPSOFT: pre_send is a fork-only hook (jcode-base/src/hopsoft/pre_send.rs)
+        "pre_send" => hooks.pre_send.as_ref(),
         _ => None,
     };
     raw.into_iter()
@@ -367,7 +370,8 @@ fn expand_home(program: &str) -> PathBuf {
     PathBuf::from(program)
 }
 
-fn truncate_bytes(value: &str, limit: usize) -> &str {
+// HOPSOFT: pub(crate) so hopsoft::pre_send can share truncation
+pub(crate) fn truncate_bytes(value: &str, limit: usize) -> &str {
     if value.len() <= limit {
         return value;
     }
@@ -482,7 +486,8 @@ fn apply_event_env(cmd: &mut std::process::Command, event: &HookEvent) {
     cmd.env("JCODE_HOOK_PAYLOAD", payload_json(event));
 }
 
-fn build_hook_process(
+// HOPSOFT: pub(crate) so hopsoft::pre_send can share the process builder
+pub(crate) fn build_hook_process(
     command_line: &str,
     event: &HookEvent,
 ) -> anyhow::Result<std::process::Command> {
@@ -795,6 +800,11 @@ async fn run_post_tool_feedback_command(
     }
     Some(text)
 }
+
+// HOPSOFT: the `pre_send` rewrite hook is a hopsoft fork feature. Its
+// implementation lives in `crate::hopsoft::pre_send`; re-exported here so
+// callers (`crate::hooks::run_pre_send_hook`) keep working unchanged.
+pub use crate::hopsoft::pre_send::{PreSendDecision, run_pre_send_hook};
 
 #[cfg(test)]
 #[allow(clippy::await_holding_lock)]

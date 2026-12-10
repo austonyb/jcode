@@ -52,6 +52,8 @@ pub mod gmail;
 pub mod goal;
 pub mod google_calendar;
 pub mod hooks;
+// HOPSOFT: fork extensions live in this module
+pub mod hopsoft;
 pub mod id;
 pub mod image_normalize;
 pub mod import;

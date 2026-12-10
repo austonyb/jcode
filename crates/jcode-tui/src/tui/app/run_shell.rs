@@ -607,6 +607,8 @@ impl StatusSpinnerRenderer {
         let completed = terminal.draw(|frame| {
             let render_start = Instant::now();
             crate::tui::ui::draw(frame, app);
+            // HOPSOFT: file picker overlay renders on top of the base UI
+            crate::tui::app::hopsoft::FilePickerExtension::render_file_picker(app, frame);
             render_elapsed = render_start.elapsed();
         })?;
         let total_elapsed = draw_start.elapsed();

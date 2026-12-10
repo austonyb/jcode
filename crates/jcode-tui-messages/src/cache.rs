@@ -20,6 +20,7 @@ struct MessageCacheKey {
     tool_call_details: bool,
     latex_rendering: LatexRenderingMode,
     show_link_urls: bool,
+    tool_call_expansion: bool,
 }
 
 #[derive(Default)]
@@ -86,6 +87,7 @@ pub struct MessageCacheContext {
     pub tool_call_details: bool,
     pub latex_rendering: LatexRenderingMode,
     pub show_link_urls: bool,
+    pub tool_call_expansion: bool,
 }
 
 pub fn left_pad_lines_for_centered_mode(lines: &mut [Line<'static>], width: u16) {
@@ -178,6 +180,7 @@ fn message_cache_key(
         tool_call_details: context.tool_call_details,
         latex_rendering: context.latex_rendering,
         show_link_urls: context.show_link_urls,
+        tool_call_expansion: context.tool_call_expansion,
     }
 }
 
@@ -211,6 +214,7 @@ mod tests {
             tool_call_details: true,
             latex_rendering: LatexRenderingMode::Image,
             show_link_urls: false,
+            tool_call_expansion: false,
         }
     }
 
@@ -282,6 +286,7 @@ mod tests {
         changed_context!(tool_call_details, false);
         changed_context!(latex_rendering, LatexRenderingMode::Unicode);
         changed_context!(show_link_urls, true);
+        changed_context!(tool_call_expansion, true);
         let mut changed = msg.clone();
         changed.title = None;
         changed_keys.push(message_cache_key(
@@ -347,6 +352,7 @@ mod tests {
             tool_call_details: true,
             latex_rendering: LatexRenderingMode::Image,
             show_link_urls: false,
+            tool_call_expansion: false,
         };
         let mut isolated_cache = MessageCacheState::default();
         isolated_cache.insert(key.clone(), vec![Line::from("image")]);
