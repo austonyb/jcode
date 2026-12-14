@@ -14,9 +14,10 @@ pub(super) use auth_muse as auth_muse_helpers;
 #[path = "auth_types.rs"]
 mod auth_types;
 pub(crate) use self::auth_account_commands::{
-    account_command_from_picker, execute_account_command_local, execute_account_command_remote,
-    handle_account_command_remote, handle_auth_command, handle_ssh_usage_command_remote,
-    resolve_account_provider_descriptor, save_openai_fast_setting_local,
+    account_command_from_picker, account_targets, execute_account_command_local,
+    execute_account_command_remote, handle_account_command_remote, handle_auth_command,
+    handle_ssh_usage_command_remote, resolve_account_provider_descriptor,
+    save_openai_fast_setting_local,
 };
 pub(super) use self::auth_types::{AccountCommand, PendingAccountInput, PendingLogin};
 
@@ -74,7 +75,10 @@ fn saved_account_route_selection(
         runtime_key,
         api_method: format!("{method}@{label}"),
         provider_label: provider_label.to_string(),
-        detail: format!("Saved account {label}"),
+        detail: format!(
+            "Saved account {}",
+            crate::auth::account_store::provider_account_name(provider_id, label)
+        ),
     })
 }
 
@@ -545,7 +549,7 @@ impl App {
         }
     }
 
-    fn begin_pending_login(&mut self, pending: PendingLogin) {
+    pub(super) fn begin_pending_login(&mut self, pending: PendingLogin) {
         if let Some((provider, method)) = pending.telemetry_context() {
             crate::telemetry::record_auth_started(&provider, &method);
         }
@@ -558,7 +562,7 @@ impl App {
         self.start_claude_login_for_account(&label);
     }
 
-    fn start_jcode_login(&mut self) {
+    pub(super) fn start_jcode_login(&mut self) {
         self.upsert_login_progress_card(
             auth_progress::JCODE_LOGIN_TITLE,
             "Jcode login: requesting browser approval...".to_string(),
@@ -983,6 +987,7 @@ impl App {
     }
 
     fn switch_saved_oauth_account(&mut self, provider_id: &str, label: &str) {
+        let name = crate::auth::account_store::provider_account_name(provider_id, label);
         let selection = match saved_account_route_selection(
             provider_id,
             label,
@@ -993,7 +998,7 @@ impl App {
             Ok(selection) => selection,
             Err(error) => {
                 self.push_display_message(DisplayMessage::error(format!(
-                    "Failed to select saved account {label}: {error}"
+                    "Failed to select saved account {name}: {error}"
                 )));
                 return;
             }
@@ -1017,12 +1022,12 @@ impl App {
         if let Err(error) = saved {
             self.push_display_message(DisplayMessage::error(format!(
                 "Selected {} account {} for this session, but could not save the active login: {}",
-                selection.provider_label, label, error
+                selection.provider_label, name, error
             )));
         } else {
             self.push_display_message(DisplayMessage::system(format!(
                 "Switched to {} account {}.",
-                selection.provider_label, label
+                selection.provider_label, name
             )));
         }
         crate::auth::AuthStatus::invalidate_cache();
@@ -1048,23 +1053,22 @@ impl App {
         match (has_anthropic, has_openai) {
             (true, false) => self.switch_account(label),
             (false, true) => self.switch_openai_account(label),
-            (true, true) => self.push_display_message(DisplayMessage::error(format!(
-                "Account label {} exists for both Anthropic and OpenAI. Use /account switch {} or /account openai switch {} explicitly.",
-                label, label, label
-            ))),
-            (false, false) => self.push_display_message(DisplayMessage::error(format!(
-                "No Anthropic or OpenAI account with label {} found.",
-                label
-            ))),
+            (true, true) => self.push_display_message(DisplayMessage::error(
+                "Multiple saved accounts match. Choose a login in /account.".to_string(),
+            )),
+            (false, false) => self.push_display_message(DisplayMessage::error(
+                "No matching saved account. Choose a login in /account.".to_string(),
+            )),
         }
     }
 
     pub(super) fn remove_account(&mut self, label: &str) {
+        let name = crate::auth::account_store::provider_account_name("claude", label);
         match crate::auth::claude::remove_account(label) {
             Ok(()) => {
                 self.push_display_message(DisplayMessage::system(format!(
                     "Removed Anthropic account {}.",
-                    label
+                    name
                 )));
             }
             Err(e) => {
@@ -1081,11 +1085,12 @@ impl App {
     }
 
     pub(super) fn remove_openai_account(&mut self, label: &str) {
+        let name = crate::auth::account_store::provider_account_name("openai", label);
         match crate::auth::codex::remove_account(label) {
             Ok(()) => {
                 self.push_display_message(DisplayMessage::system(format!(
                     "Removed OpenAI account {}.",
-                    label
+                    name
                 )));
             }
             Err(e) => {
@@ -1262,7 +1267,7 @@ impl App {
             .map(|section| format!("\n\n{section}"))
             .unwrap_or_default();
             let details = format!(
-                "Account: {label}\n\nOpen {} on any browser or phone and enter code `{}`.\nYou can still paste a manual OAuth callback URL here if preferred.{qr_section}",
+                "Open {} on any browser or phone and enter code `{}`.\nYou can still paste a manual OAuth callback URL here if preferred.{qr_section}",
                 device.verification_url, device.user_code
             );
             let card = auth_progress::encode_device_login_card(
@@ -1318,7 +1323,7 @@ impl App {
                                                 success: true,
                                                 message: format!(
                                                     "Successfully logged in to OpenAI! (account: {})",
-                                                    label
+                                                    crate::auth::account_store::provider_account_name("openai", &label)
                                                 ),
                                             },
                                         ));
@@ -1414,7 +1419,7 @@ impl App {
 
         Ok(format!(
             "Successfully logged in to OpenAI! (account: {})",
-            label
+            crate::auth::account_store::provider_account_name("openai", &label)
         ))
     }
 
@@ -2071,6 +2076,9 @@ impl App {
     }
 
     fn start_antigravity_login(&mut self) {
+        if self.try_start_antigravity_cli_login() {
+            return;
+        }
         let (verifier, challenge) = crate::auth::oauth::generate_pkce_public();
         let expected_state = crate::auth::oauth::generate_state_public();
         let port = crate::auth::antigravity::DEFAULT_PORT;
@@ -2318,14 +2326,9 @@ impl App {
         }
 
         match &pending {
-            PendingLogin::OpenAiAccount { .. } if !looks_like_oauth_callback_input(trimmed) => {
-                self.push_display_message(DisplayMessage::system(
-                    "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
-                ));
-                self.pending_login = Some(pending);
-                return;
-            }
-            PendingLogin::Antigravity { .. } if !looks_like_oauth_callback_input(trimmed) => {
+            PendingLogin::OpenAiAccount { .. } | PendingLogin::Antigravity { .. }
+                if !looks_like_oauth_callback_input(trimmed) =>
+            {
                 self.push_display_message(DisplayMessage::system(
                     "Still waiting for the browser callback. Paste the full callback URL or query string if you want to finish manually, or keep waiting for the automatic redirect.".to_string(),
                 ));
@@ -2471,6 +2474,7 @@ impl App {
                 });
                 self.update_login_progress_exchange(auth_progress::GEMINI_LOGIN_TITLE, None);
             }
+            PendingLogin::AntigravityCli { input: tx } => self.submit_agy_code(&tx, &input),
             PendingLogin::Antigravity {
                 verifier,
                 expected_state,
@@ -3153,7 +3157,7 @@ impl App {
                 .default_model
                 .as_deref()
                 .is_some_and(|model| !model.trim().is_empty());
-        let runtime_provider_explicit = std::env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
+        let runtime_provider_explicit = jcode_env::var("JCODE_INITIAL_PROVIDER_EXPLICIT")
             .ok()
             .is_some_and(|value| {
                 let value = value.trim().to_ascii_lowercase();
@@ -3933,10 +3937,7 @@ impl App {
             }
         };
 
-        Ok(format!(
-            "Successfully logged in to Claude! (account: {}){}",
-            label, profile_suffix
-        ))
+        Ok(format!("Successfully logged in to Claude!{profile_suffix}"))
     }
 
     fn save_azure_config(

@@ -1,3 +1,9 @@
+#[path = "inline_interactive_catalog_validation.rs"]
+mod catalog_validation;
+#[cfg(test)]
+use catalog_validation::remote_catalog_api_method_is_safe;
+use catalog_validation::remote_model_catalog_snapshot_is_safe;
+
 #[path = "inline_interactive/cache_signature.rs"]
 mod cache_signature;
 use super::*;
@@ -374,69 +380,6 @@ fn remote_model_catalog_cache_path() -> Option<std::path::PathBuf> {
 
 fn remote_model_catalog_cache_origin() -> String {
     crate::server::socket_path().to_string_lossy().into_owned()
-}
-
-fn remote_catalog_text_is_safe(value: &str, max_bytes: usize, allow_empty: bool) -> bool {
-    value.len() <= max_bytes
-        && (allow_empty || !value.trim().is_empty())
-        && !value.chars().any(char::is_control)
-}
-
-fn remote_catalog_api_method_is_safe(api_method: &str) -> bool {
-    use crate::provider::ModelRouteApiMethod as Method;
-    match Method::parse(api_method) {
-        Method::Other(_) | Method::Current => false,
-        Method::OpenAiCompatible {
-            profile_id: Some(profile_id),
-        } => {
-            profile_id.len() <= 128
-                && profile_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        }
-        _ => true,
-    }
-}
-
-fn remote_model_catalog_snapshot_is_safe(
-    snapshot: &jcode_provider_core::ModelCatalogSnapshot,
-) -> bool {
-    if snapshot.available_models.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-        || snapshot.model_routes.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-    {
-        return false;
-    }
-    if snapshot.provider_name.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES, false)
-    }) || snapshot.provider_model.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    if snapshot.available_models.iter().any(|model| {
-        !remote_catalog_text_is_safe(model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    snapshot.model_routes.iter().all(|route| {
-        remote_catalog_text_is_safe(&route.model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-            && remote_catalog_text_is_safe(
-                &route.provider,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.api_method,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.detail,
-                REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
-                true,
-            )
-            && remote_catalog_api_method_is_safe(&route.api_method)
-    })
 }
 
 fn remote_model_catalog_cache_is_fresh(cache: &RemoteModelCatalogCache, now: u64) -> bool {
@@ -1088,7 +1031,7 @@ impl App {
             self.cursor_pos = 0;
         }
 
-        if std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: cache_hit=true, remote={}, simplified={}, routes={}, models={}, entries={}, total={}ms",
                 self.is_remote,
@@ -1302,10 +1245,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1600,6 +1540,9 @@ impl App {
         let usage_store = load_model_picker_usage_store();
         let favorites_store = load_model_picker_favorites_store();
         let mut entries: Vec<PickerEntry> = Vec::new();
+        let oauth_efforts = (!crate::tui::is_ssh_remote())
+            .then(crate::provider::cached_openai_reasoning_efforts)
+            .flatten();
         for name in &model_order {
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
@@ -1634,7 +1577,14 @@ impl App {
             let mut plain_routes = Vec::new();
             let mut model_efforts = Vec::new();
             for route in entry_routes {
-                let efforts = if route_supports_reasoning_effort(&route.api_method) {
+                let efforts = if matches!(
+                    crate::provider::ModelRouteApiMethod::parse(&route.api_method),
+                    crate::provider::ModelRouteApiMethod::OpenAIOAuth
+                ) && let Some(levels) =
+                    oauth_efforts.as_ref().and_then(|m| m.get(name))
+                {
+                    jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
+                } else if route_supports_reasoning_effort(&route.api_method) {
                     inferred_reasoning_efforts(Some(&route.api_method), Some(name))
                 } else {
                     Vec::new()
@@ -1825,7 +1775,7 @@ impl App {
         let entries_ms = entries_started.elapsed().as_millis();
         let total_ms = picker_started.elapsed().as_millis();
 
-        if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if total_ms >= 250 || jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: remote={}, simplified={}, routes={}, models={}, entries={}, routes={}ms, grouping={}ms, timestamps={}ms, entries_sort={}ms, total={}ms",
                 is_remote,
@@ -2033,10 +1983,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -2376,6 +2323,7 @@ impl App {
         picker.set_current_dir(current_dir);
         picker.set_current_session_id(Some(super::commands::active_session_id(self)));
         picker.apply_resume_project_scope_default();
+        picker.activate_search();
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::Resume;
         self.set_status_notice("Loading sessions...");
@@ -2491,6 +2439,7 @@ impl App {
                 picker.set_current_dir(self.session.working_dir.clone());
                 picker.set_current_session_id(Some(super::commands::active_session_id(self)));
                 picker.apply_resume_project_scope_default();
+                picker.activate_search();
                 self.session_picker_overlay = Some(RefCell::new(picker));
                 self.set_status_notice("Sessions loaded");
                 true
@@ -2660,7 +2609,7 @@ impl App {
         }
 
         let default_cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
         let mut names = Vec::with_capacity(targets.len());
@@ -2976,7 +2925,7 @@ impl App {
 
         let exe = launch_client_executable();
         let cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
 
@@ -3742,6 +3691,31 @@ impl App {
                     }
                     PickerAction::Model => {
                         if !route.available {
+                            // Close the picker so the explanation is visible;
+                            // leaving it open made the selection look like a no-op.
+                            self.inline_interactive_state = None;
+                            let login_descriptor =
+                                if crate::tui::app::model_context::route_detail_needs_login(
+                                    &route.detail,
+                                ) {
+                                    crate::provider_catalog::resolve_login_provider_loose(
+                                        &route.provider,
+                                    )
+                                } else {
+                                    None
+                                };
+                            if let Some(descriptor) = login_descriptor {
+                                self.push_display_message(DisplayMessage::system(format!(
+                                    "{} is not logged in, so {} can't be used yet. Starting {} login…",
+                                    route.provider, entry.name, descriptor.display_name
+                                )));
+                                self.set_status_notice(format!(
+                                    "{} not logged in · starting login",
+                                    route.provider
+                                ));
+                                self.start_login_provider(descriptor);
+                                return Ok(());
+                            }
                             self.push_display_message(DisplayMessage::error(
                                 crate::tui::app::model_context::unavailable_model_route_message(
                                     &entry.name,
@@ -3889,7 +3863,7 @@ impl App {
                         if let Some(effort) = effort {
                             let _ = self.provider.set_reasoning_effort(&effort);
                         }
-                        if !route_detail.is_empty() {
+                        if !self.is_remote && !route_detail.is_empty() {
                             self.push_display_message(DisplayMessage::system(format!(
                                 "{}\n{}",
                                 notice, route_detail
