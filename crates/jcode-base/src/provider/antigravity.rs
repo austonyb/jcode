@@ -37,20 +37,12 @@ pub fn persisted_catalog_path() -> Result<std::path::PathBuf> {
     Ok(crate::storage::app_config_dir()?.join("antigravity_models_cache.json"))
 }
 
-/// Load the persisted warm catalog, if present, non-empty, and fetched from
-/// the currently resolved Cloud Code endpoint. A catalog cached from a
-/// different endpoint (e.g. after an endpoint default change or a new
-/// `JCODE_ANTIGRAVITY_ENDPOINT`) is discarded rather than served stale: the
-/// set of models an endpoint serves is endpoint-specific, so reusing it could
-/// offer a model id the current endpoint cannot actually serve.
+/// Load the persisted warm catalog, if present and non-empty.
 pub fn load_persisted_catalog() -> Option<PersistedCatalog> {
     let path = persisted_catalog_path().ok()?;
     crate::storage::read_json(&path)
         .ok()
-        .filter(|catalog: &PersistedCatalog| {
-            !catalog.models.is_empty()
-                && jcode_provider_antigravity::catalog_matches_current_endpoint(catalog)
-        })
+        .filter(|catalog: &PersistedCatalog| !catalog.models.is_empty())
 }
 
 // Keep field order and omission rules identical to PersistedCatalog.
@@ -60,8 +52,6 @@ struct PersistedCatalogRef<'a> {
     fetched_at_rfc3339: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_model_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoint: Option<String>,
 }
 
 /// Persist the warm catalog so later processes skip the cold fetch.
@@ -76,7 +66,6 @@ pub fn persist_catalog(snapshot: &CatalogSnapshot) {
         models: &snapshot.models,
         fetched_at_rfc3339: Utc::now().to_rfc3339(),
         default_model_id: snapshot.default_model_id.as_deref(),
-        endpoint: Some(jcode_provider_antigravity::antigravity_endpoint()),
     };
     if let Err(error) = crate::storage::write_json(&path, &payload) {
         crate::logging::warn(&format!(
@@ -103,18 +92,16 @@ mod tests {
         .unwrap();
         for models in [vec![], vec![model]] {
             for default_model_id in [None, Some("arbitrary-future-model-2099".to_owned())] {
-                for endpoint in [None, Some("https://future.example/模型".to_owned())] {
+                {
                     let legacy = PersistedCatalog {
                         models: models.clone(),
                         fetched_at_rfc3339: "2026-11-16T06:17:27.222+00:00".to_owned(),
                         default_model_id: default_model_id.clone(),
-                        endpoint,
                     };
                     let borrowed = PersistedCatalogRef {
                         models: &legacy.models,
                         fetched_at_rfc3339: legacy.fetched_at_rfc3339.clone(),
                         default_model_id: legacy.default_model_id.as_deref(),
-                        endpoint: legacy.endpoint.clone(),
                     };
                     assert_eq!(
                         serde_json::to_vec(&borrowed).unwrap(),

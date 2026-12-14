@@ -198,54 +198,49 @@ fn antigravity_crates_have_no_http_client() {
     }
 }
 
-/// The pieces needed to *shape* a private Cloud Code request stay inside the
-/// pure protocol crate that defines them, unexported and uncalled. These are
+/// The code that *shaped* a private Cloud Code request is deleted outright:
 /// the headers that made jcode's traffic look like the official Antigravity
-/// IDE, plus the `fetchAvailableModels` response parser. A user anywhere else
-/// means something is assembling that request again.
+/// IDE, and the `fetchAvailableModels` response parser. None of these names
+/// may exist anywhere in the workspace.
 #[test]
-fn private_api_request_shaping_has_no_users() {
+fn private_api_request_shaping_is_deleted() {
     let files = sources(&workspace_root());
-    let users: Vec<_> = files
-        .iter()
-        .filter(|path| !path.ends_with("crates/jcode-provider-antigravity/src/lib.rs"))
-        .cloned()
-        .collect();
     for needle in [
         "X_GOOG_API_CLIENT",
         "antigravity_user_agent",
         "client_metadata_header",
+        "\"ANTIGRAVITY\"",
+        "antigravity/hub/",
+        "JCODE_ANTIGRAVITY_VERSION",
         "parse_fetch_available_models_response",
         "FetchAvailableModelsResponse",
     ] {
-        let found = hits(&users, needle);
+        let found = hits(&files, needle);
         assert!(
             found.is_empty(),
-            "{needle} shapes a private Antigravity API request and must stay unused: {found:?}"
+            "{needle} shapes a private Antigravity API request and must not exist: {found:?}"
         );
     }
 }
 
-/// The private Cloud Code RPC URLs stay confined to the pure protocol crate
-/// that defines them. A call site anywhere else would mean jcode is addressing
-/// Google's internal Antigravity backend directly again.
+/// The private Cloud Code RPC URLs and endpoint override are deleted outright.
+/// Any reappearance would mean jcode is addressing Google's internal
+/// Antigravity backend directly again instead of going through `agy acp`.
 #[test]
-fn private_cloud_code_rpc_urls_have_no_callers() {
+fn private_cloud_code_rpc_urls_are_deleted() {
     let files = sources(&workspace_root());
-    let callers: Vec<_> = files
-        .iter()
-        .filter(|path| !path.ends_with("crates/jcode-provider-antigravity/src/lib.rs"))
-        .cloned()
-        .collect();
     for needle in [
         "fetch_models_api_url",
         "generate_content_api_url",
         "stream_generate_content_api_url",
+        "antigravity_endpoint",
+        "JCODE_ANTIGRAVITY_ENDPOINT",
+        "daily-cloudcode-pa",
     ] {
-        let found = hits(&callers, needle);
+        let found = hits(&files, needle);
         assert!(
             found.is_empty(),
-            "{needle} addresses a private Antigravity endpoint and must have no callers: {found:?}"
+            "{needle} addresses a private Antigravity endpoint and must not exist: {found:?}"
         );
     }
 }
