@@ -66,6 +66,21 @@ pub fn semver_core(value: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+/// HOPSOFT: the dev-build label shown after the patch number in
+/// `--version`. A pre-release on the root package version (`1.5.1-hopsoft`)
+/// replaces upstream's hardcoded `dev`, so fork builds read
+/// `v1.5.<N>-hopsoft`. Without a pre-release the label stays `dev`.
+#[allow(dead_code)] // Used by build.rs, not the runtime.
+pub fn dev_label(package_version: &str) -> String {
+    package_version
+        .trim()
+        .split_once('-')
+        .map(|(_, pre)| pre.trim())
+        .filter(|pre| !pre.is_empty())
+        .unwrap_or("dev")
+        .to_string()
+}
+
 fn numeric_component(value: &str) -> bool {
     !value.is_empty()
         && value.bytes().all(|byte| byte.is_ascii_digit())
@@ -160,6 +175,28 @@ mod tests {
         for value in ["1.2", "1.2.beta-rc.1", "4294967296.1.2-rc.1"] {
             assert_eq!(semver_core(value), None, "{value}");
         }
+    }
+
+    /// HOPSOFT: the fork marks its builds with a version suffix, and only the
+    /// pre-release form survives this parser. `-hopsoft` is split off, so the
+    /// numeric core, and with it `BASE_SEMVER`/`UPDATE_SEMVER` and every update
+    /// comparison, is unchanged. Build metadata is NOT split off, so `+hopsoft`
+    /// leaves `1+hopsoft` as the patch component, fails to parse, and sends
+    /// `build.rs` to its `(0, 0, 0)` fallback, which would make every upstream
+    /// release look newer than the fork. Keep the marker on the `-` side.
+    #[test]
+    fn fork_marker_belongs_on_the_prerelease_side_of_the_version() {
+        assert_eq!(semver_core("1.5.1-hopsoft"), Some((1, 5, 1)));
+        assert_eq!(semver_core("1.5.1"), semver_core("1.5.1-hopsoft"));
+        assert_eq!(semver_core("1.5.1+hopsoft"), None);
+    }
+
+    #[test]
+    fn dev_label_uses_package_prerelease_or_falls_back_to_dev() {
+        assert_eq!(dev_label("1.5.1-hopsoft"), "hopsoft");
+        assert_eq!(dev_label("1.5.1"), "dev");
+        assert_eq!(dev_label("1.5.1-"), "dev");
+        assert_eq!(dev_label("1.5.1-rc.1"), "rc.1");
     }
 
     #[test]

@@ -17,5 +17,8 @@ pub(super) async fn subscribe_should_mark_ready(
     let members = swarm_members.read().await;
     members
         .get(client_session_id)
-        .is_none_or(|member| member.status != "running")
+        // HOPSOFT: an attach must not reset a `waiting` member to `ready` either.
+        .is_none_or(|member| {
+            crate::server::hopsoft::swarm_waiting::attach_may_mark_ready(&member.status)
+        })
 }

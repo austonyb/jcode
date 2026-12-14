@@ -22,7 +22,7 @@ These are descriptions of Jcode's implementation, not a statement that every ven
 | --- | --- | --- | --- |
 | Claude | Authorization-code browser flow with PKCE, authorization-code exchange and a public client identifier | Jcode-managed `auth.json`, account selection, refresh-token handling | Bearer OAuth on Anthropic Messages with OAuth-specific beta headers. Direct Anthropic API-key auth is a separate route. |
 | OpenAI | Browser authorization-code flow with PKCE and state validation | Jcode-managed `openai-auth.json`, account selection and coordinated refresh-token handling | The existing subscription implementation uses the ChatGPT/Codex backend rather than treating a ChatGPT login as an ordinary API key. Direct OpenAI API-key auth is separate. |
-| Antigravity | Google authorization-code browser flow with PKCE, state and a loopback callback | Jcode-managed `antigravity_oauth.json`, Google access-token refresh and project discovery | Cloud Code Assist transport with project/model discovery, not the AI Studio API-key endpoint. |
+| Antigravity | None of Jcode's own. The official `agy` CLI performs the Google sign-in through `agy acp --login`. | `agy` owns its credentials and their renewal. Jcode stores and reads no Antigravity credential. | ACP against the official `agy` agent, which does its own model discovery. |
 | Muse subscription, experimental | RFC 8628 device flow followed by a separate API-key mint | Jcode-owned native credential file, conditional key re-minting from its saved device grant. No claim that the device grant has a supported refresh-token mechanism. | Direct Meta Responses using the minted credential, behind explicit experimental opt-in. Subscription billing for a third-party client is not verified. |
 
 Relevant source files:

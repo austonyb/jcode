@@ -135,6 +135,8 @@ fn swarm_status_style(status: &str) -> (Color, &'static str) {
         "ready" => (rgb(120, 180, 120), "●"),
         "running" => (rgb(255, 200, 100), "▶"),
         "blocked" => (rgb(255, 170, 80), "⏸"),
+        // HOPSOFT: a sub-coordinator waiting on its spawned members.
+        "waiting" => (rgb(140, 180, 220), "⏸"),
         "failed" => (rgb(255, 100, 100), "✗"),
         "completed" => (rgb(100, 200, 100), "✓"),
         "stopped" => (rgb(140, 140, 150), "■"),
@@ -366,6 +368,8 @@ fn dock_status_rank(status: &str) -> u8 {
     match status {
         "blocked" | "waiting_network" | "failed" | "crashed" => 0,
         "running" | "streaming" | "thinking" => 1,
+        // HOPSOFT: a waiting sub-coordinator is still live, so it ranks with active members.
+        "waiting" => 1,
         "ready" | "spawned" => 2,
         _ => 3, // completed, done, stopped
     }

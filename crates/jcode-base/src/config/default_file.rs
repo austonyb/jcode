@@ -261,6 +261,11 @@ prompt_entry_animation = true
 # technical detail.
 # tool_call_details = false
 
+# Expand tool rows beyond the compact one-line summary (default: false). When
+# on, bash and nushell-evaluator tool rows render their full command
+# soft-wrapped across lines.
+# tool_call_expansion = false
+
 # Occasionally surface a "learn this keybinding" nudge (in a distinct color)
 # when you keep doing something the slow way (e.g. /resume) instead of using
 # its configured shortcut. Set false to disable all such hints (default: true).
@@ -668,6 +673,15 @@ swarm_spawn_mode = "inline"
 # Env override: JCODE_SWARM_MAX_CONCURRENT_AGENTS
 swarm_max_concurrent_agents = 32
 #
+# HOPSOFT: deepest spawn-tree depth at which a new swarm member may be created.
+# 1 (default) is root-only fan-out: only the root session spawns. 2 permits one
+# nested level, so a depth-1 sub-coordinator may spawn depth-2 workers, which
+# cannot spawn. Values above 2 are clamped to 2; 0 disables spawning entirely.
+# Shared plan operations stay root-only at every setting, and the whole tree is
+# still bounded by swarm_max_concurrent_agents and the hard member cap.
+# Env override: JCODE_SWARM_MAX_SPAWN_DEPTH
+swarm_max_spawn_depth = 1
+#
 # Stalled-worker watchdog. A running worker with no streamed tokens, tool
 # events, or task heartbeats for this many seconds (and no tool currently
 # executing) is flagged as stalled in swarm status and its coordinator is
@@ -782,16 +796,18 @@ swarm_stall_after_secs = 600
 # (quotes work) but executed directly, with JCODE_HOOK_* env vars describing
 # the event:
 #   JCODE_HOOK_EVENT       - "turn_start", "turn_end", "session_start",
-#                            "session_end", "pre_tool", "post_tool"
+#                            "session_end", "pre_tool", "post_tool",
+#                            "pre_send"
 #   JCODE_HOOK_SESSION_ID  - the session the event belongs to
 #   JCODE_HOOK_CWD         - session working directory (also the hook's cwd)
 #   JCODE_HOOK_PAYLOAD     - JSON mirror of all fields
 # Hook processes get JCODE_HOOKS_DISABLED=1 so nested jcode calls don't recurse.
 #
-# All hooks except pre_tool are observers: detached, fire-and-forget, failures
-# only logged. Env overrides: JCODE_HOOK_TURN_START, JCODE_HOOK_TURN_END,
-# JCODE_HOOK_SESSION_START, JCODE_HOOK_SESSION_END, JCODE_HOOK_PRE_TOOL,
-# JCODE_HOOK_POST_TOOL (set empty to disable a config hook).
+# All hooks except pre_tool and pre_send are observers: detached,
+# fire-and-forget, failures only logged. Env overrides: JCODE_HOOK_TURN_START,
+# JCODE_HOOK_TURN_END, JCODE_HOOK_SESSION_START, JCODE_HOOK_SESSION_END,
+# JCODE_HOOK_PRE_TOOL, JCODE_HOOK_POST_TOOL, JCODE_HOOK_PRE_SEND (set empty to
+# disable a config hook).
 #
 # Runs when an agent turn begins, before the model starts generating and before
 # the first pre_tool. Lets integrations detect the agent is working during the
@@ -832,6 +848,19 @@ swarm_stall_after_secs = 600
 # the tool result the model sees, so linters can report findings inline.
 # post_tool_feedback = "~/bin/jcode-vale"
 # post_tool_feedback_timeout_ms = 10000
+#
+# Rewrite/gate hook before each request is sent to the LLM provider (core
+# agent dispatch loops: daemon streaming and non-streaming). Receives the last
+# user message text on stdin, JCODE_HOOK_MESSAGE_COUNT, and JCODE_HOOK_TURN_FIRST
+# ("1" only on the first provider request of a turn). Exit 0 sends unchanged;
+# exit 2 blocks and stderr becomes the turn error; exit 10 rewrites, with stdout
+# replacing the message text; any other outcome fails open. A rewrite applies to
+# the request only and is never saved to the session.
+# NOTE(hopsoft): pre_send is a fork-only hook, not in upstream jcode.
+# pre_send = "~/.jcode/hooks/pre-send"
+#
+# Max milliseconds to wait for pre_send before failing open (default: 5000).
+# pre_send_timeout_ms = 5000
 
 [ambient]
 # Ambient mode: background agent that maintains your codebase

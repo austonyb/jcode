@@ -343,7 +343,21 @@ pub(crate) fn render_tool_message(
     // intent. With an intent present, the command summary is inline-only: it
     // shows on the tool row when it fits and is dropped otherwise, never
     // spilling onto a second line.
-    if tools_ui::canonical_tool_name(&tc.name) == "bash"
+    //
+    // When `display.tool_call_expansion` is on, this compact behavior is
+    // replaced: the full command (a bash command, or the pipeline of the
+    // nushell MCP evaluator) always renders soft-wrapped across lines beneath
+    // the tool row, so long commands read as-is instead of being
+    // middle-truncated to a single line.
+    if tools_ui::show_tool_call_expansion()
+        && let Some(command) = hopsoft::expanded_command(tc)
+    {
+        lines.extend(hopsoft::render_expanded_command_lines(
+            command,
+            row_width,
+            hopsoft::TOOL_ROW_COMMAND_INDENT,
+        ));
+    } else if tools_ui::canonical_tool_name(&tc.name) == "bash"
         && intent.is_none()
         && !rendered_tool_line_text.contains('$')
         && let Some(command) = tc.input.get("command").and_then(|v| v.as_str())
@@ -433,6 +447,19 @@ pub(crate) fn render_tool_message(
                 Some(row_width),
                 sub_result.map(|result| result.content.as_str()),
             ));
+
+            // HOPSOFT: tool-call expansion shows each subcall's full
+            // command (bash, or a nushell MCP pipeline) beneath its row,
+            // same as a top-level row.
+            if tools_ui::show_tool_call_expansion()
+                && let Some(command) = hopsoft::expanded_command(&sub_tc)
+            {
+                lines.extend(hopsoft::render_expanded_command_lines(
+                    command,
+                    row_width,
+                    hopsoft::BATCH_SUBCALL_COMMAND_INDENT,
+                ));
+            }
 
             if sub_errored {
                 lines.push(render_tool_failure_reason(

@@ -1590,6 +1590,11 @@ mod grouped_dm_badge;
 #[path = "../tests_input_scroll.rs"]
 mod input_scroll_tests;
 
+// HOPSOFT: file picker hotkey routing.
+#[cfg(test)]
+#[path = "../hopsoft/file_picker_hotkey_tests.rs"]
+mod hopsoft_file_picker_hotkey_tests;
+
 /// Opening the slash-command palette must not move anything already on
 /// screen: the palette renders as an overlay (over blank rows, the pinned
 /// footer, or the transcript tail), never by reserving layout height.

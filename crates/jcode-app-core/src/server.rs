@@ -46,6 +46,8 @@ mod group_transfer;
 mod headless;
 pub use group_transfer::{GroupTransferBundle, GroupTransferSelection, GroupTransferSession};
 pub use swarm_persistence::{PersistedSwarmMember, PersistedSwarmState, PersistedVersionedPlan};
+// HOPSOFT: fork-owned server code (nested swarm spawning gate).
+mod hopsoft;
 mod idle_hibernation;
 mod jade_relay;
 mod lane_dispatch;
@@ -986,6 +988,18 @@ impl Server {
                 }
             });
         }
+
+        // HOPSOFT: wake `waiting` sub-coordinators whose spawned members all finished.
+        hopsoft::swarm_waiting::spawn_settle_sweep(
+            Arc::clone(&self.sessions),
+            live_turn::LiveTurnSwarmContext::new(
+                &self.swarm_state.members,
+                &self.swarm_state.swarms_by_id,
+                &self.event_history,
+                &self.event_counter,
+                &self.swarm_event_tx,
+            ),
+        );
 
         let gc_sessions = Arc::clone(&self.sessions);
         let gc_swarm_state = self.swarm_state.clone();

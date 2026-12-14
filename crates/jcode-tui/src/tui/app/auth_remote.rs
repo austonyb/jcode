@@ -9,14 +9,11 @@ use super::{App, DisplayMessage, PendingLogin};
 use command::{Operation, Reply, Target, Task};
 use crossterm::event::{KeyCode, KeyModifiers};
 
-const PROVIDERS: [&str; 6] = [
-    "openai",
-    "claude",
-    "gemini",
-    "antigravity",
-    "google",
-    "copilot",
-];
+// Antigravity is absent on purpose: its OAuth belongs to the official `agy`
+// CLI, which cannot be driven through the scriptable remote flow. The picker
+// therefore reports remote-host setup for it, and the user runs
+// `agy acp --login` on that host.
+const PROVIDERS: [&str; 5] = ["openai", "claude", "gemini", "google", "copilot"];
 
 #[derive(PartialEq, Eq)]
 enum Phase {
@@ -126,7 +123,7 @@ impl App {
                         .any(|entry| entry.id == p)
                 }))
         {
-            self.push_display_message(DisplayMessage::system("SSH login supports: openai, claude, gemini, antigravity, google, copilot. Use /login to choose. For an explicit one-time copy, use /login --import-local openai or /login --import-local claude. No local credentials were accessed."));
+            self.push_display_message(DisplayMessage::system("SSH login supports: openai, claude, gemini, google, copilot. Antigravity signs in with its own `agy acp --login` on the remote host. Use /login to choose. For an explicit one-time copy, use /login --import-local openai or /login --import-local claude. No local credentials were accessed."));
             return true;
         }
         let target = match Target::from_env() {

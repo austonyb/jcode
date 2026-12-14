@@ -94,6 +94,42 @@ fn session_binding_reaches_prewarm_and_both_dispatch_modes_after_runtime_replace
 }
 
 #[test]
+fn session_binding_reaches_the_active_openai_compatible_profile() {
+    let runtime = enter_test_runtime();
+    runtime.block_on(async {
+        let router = test_multi_provider_with_cursor();
+        *router.active.write().unwrap() = ActiveProvider::OpenRouter;
+        let recording = Arc::new(SessionRecordingProvider::default());
+        let registry = ProviderRegistry::new(&router);
+        registry.install_compatible_profile("fireworks-gw", recording.clone());
+        registry.set_active_compatible_profile("fireworks-gw");
+        router.set_session_id("session-fireworks");
+        let _stream = router
+            .complete_on_provider(ActiveProvider::OpenRouter, &[], &[], "system", None)
+            .await
+            .unwrap();
+        let _split_stream = router
+            .complete_split_on_provider(
+                ActiveProvider::OpenRouter,
+                &[],
+                &[],
+                "static",
+                "dynamic",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            *recording.observed.lock().unwrap(),
+            vec![
+                ("complete", Some("session-fireworks".into())),
+                ("complete", Some("session-fireworks".into())),
+            ]
+        );
+    });
+}
+
+#[test]
 fn session_binding_fork_retains_identity_and_rebinding_is_local_to_router() {
     let runtime = enter_test_runtime();
     runtime.block_on(async {

@@ -818,6 +818,15 @@ pub struct OpenRouterProvider {
     /// OpenCode (Zen / Go) endpoints, which require it for routing (issue #1167).
     /// Each provider instance (and each `fork()`) gets a fresh UUID.
     conversation_id: String,
+    /// jcode session id bound through `Provider::set_session_id`. A fork
+    /// starts unbound; the agent rebinds it to the fork's own session.
+    bound_session_id: Arc<std::sync::RwLock<Option<String>>>,
+    /// Named-profile `session_affinity_header`, resolved per request against
+    /// `api_base` (`None` means only Fireworks' own host gets one).
+    session_affinity_header: Option<String>,
+    /// Named-profile `session_affinity_body_field`: the request-body key set
+    /// to the session affinity id (`None` or empty sends none).
+    session_affinity_body_field: Option<String>,
     models_cache: Arc<RwLock<ModelsCache>>,
     model_catalog_refresh: Arc<Mutex<ModelCatalogRefreshState>>,
     /// Provider routing preferences
@@ -1449,6 +1458,9 @@ impl OpenRouterProvider {
             static_image_input_support,
             send_openrouter_headers: false,
             conversation_id: new_conversation_id(),
+            bound_session_id: Arc::default(),
+            session_affinity_header: profile.session_affinity_header.clone(),
+            session_affinity_body_field: profile.session_affinity_body_field.clone(),
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
@@ -1691,6 +1703,9 @@ impl OpenRouterProvider {
             static_image_input_support: HashMap::new(),
             send_openrouter_headers,
             conversation_id: new_conversation_id(),
+            bound_session_id: Arc::default(),
+            session_affinity_header: None,
+            session_affinity_body_field: None,
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(provider_routing)),
@@ -1748,6 +1763,9 @@ impl OpenRouterProvider {
             static_image_input_support: HashMap::new(),
             send_openrouter_headers: false,
             conversation_id: new_conversation_id(),
+            bound_session_id: Arc::default(),
+            session_affinity_header: None,
+            session_affinity_body_field: None,
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),
@@ -1797,6 +1815,9 @@ impl OpenRouterProvider {
             static_image_input_support: HashMap::new(),
             send_openrouter_headers: true,
             conversation_id: new_conversation_id(),
+            bound_session_id: Arc::default(),
+            session_affinity_header: None,
+            session_affinity_body_field: None,
             models_cache: Arc::new(RwLock::new(ModelsCache::default())),
             model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
             provider_routing: Arc::new(RwLock::new(Self::parse_provider_routing())),
@@ -2004,6 +2025,9 @@ impl OpenRouterProvider {
                 static_image_input_support: HashMap::new(),
                 send_openrouter_headers: true,
                 conversation_id: new_conversation_id(),
+                bound_session_id: Arc::default(),
+                session_affinity_header: None,
+                session_affinity_body_field: None,
                 models_cache: Arc::new(RwLock::new(ModelsCache::default())),
                 model_catalog_refresh: Arc::new(Mutex::new(ModelCatalogRefreshState::default())),
                 provider_routing: Arc::new(RwLock::new(ProviderRouting::default())),

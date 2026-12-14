@@ -19,6 +19,10 @@ pub async fn run() -> Result<()> {
     // Parse once, before startup side effects. Invalid arguments and --help
     // must not harden credential files or create configuration/telemetry state.
     let args = Args::parse();
+    // HOPSOFT: `--hopsoft` is static help; exit before any startup side effect.
+    if let Some(topic) = &args.hopsoft {
+        return super::hopsoft_help::run(topic.as_deref());
+    }
     // Data belongs to the executable, not to the application/TUI dependency
     // chain. Every entrypoint using this startup path gets version-matched docs.
     crate::register_bundled_docs();

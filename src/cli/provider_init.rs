@@ -1038,11 +1038,12 @@ fn maybe_enable_gemini_auth_for_auto(has_other_provider: bool) -> Result<bool> {
 }
 
 fn ensure_antigravity_auth_allowed_for_explicit_choice() -> Result<()> {
-    anyhow::ensure!(
-        auth::antigravity::official_cli_available(),
-        "Official Antigravity CLI not found. Install `agy` or set JCODE_ANTIGRAVITY_CLI, then run `jcode login --provider antigravity`."
-    );
-    Ok(())
+    if auth::antigravity::official_cli_available() {
+        return Ok(());
+    }
+    // Antigravity sign-in exists only inside `agy`, so there is nothing jcode
+    // could fall back to here.
+    Err(auth::antigravity::missing_cli_error())
 }
 
 fn ensure_copilot_auth_allowed_for_explicit_choice() -> Result<()> {

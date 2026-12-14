@@ -50,6 +50,7 @@ where
             tool_call_details: crate::config::config().display.tool_call_details,
             latex_rendering: crate::config::config().display.latex_rendering,
             show_link_urls: crate::config::config().display.show_link_urls,
+            tool_call_expansion: crate::config::config().display.tool_call_expansion,
         },
         render,
         project,

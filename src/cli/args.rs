@@ -162,6 +162,11 @@ pub(crate) struct Args {
     #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
+    // HOPSOFT: fork help, see src/cli/hopsoft_help.rs.
+    /// Explain what the hopsoft fork adds: an overview, or one FEATURE's full doc.
+    #[arg(long, num_args = 0..=1, value_name = "FEATURE")]
+    pub(crate) hopsoft: Option<Option<String>>,
+
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
     #[arg(long, global = true, value_name = "TOKENS")]
     pub(crate) mcp_tools_token_threshold: Option<usize>,

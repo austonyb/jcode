@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod display;
+// HOPSOFT: fork-owned helpers (swarm allowlist patterns).
+pub mod hopsoft;
 mod update_policy;
 pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
 mod menubar;
@@ -535,6 +537,27 @@ pub struct NamedProviderConfig {
     /// Must be a JSON object; keys here override jcode-generated body fields.
     #[serde(default, alias = "extra-body", skip_serializing_if = "Option::is_none")]
     pub extra_body: Option<serde_json::Value>,
+    /// Request header that carries jcode's session id, so a provider can
+    /// route every turn of one session to the replica holding its prompt
+    /// cache (e.g. `session_affinity_header = "x-session-affinity"` for
+    /// Fireworks behind a gateway). Fireworks' own host gets
+    /// `x-session-affinity` without this key; set it to `""` to opt out.
+    #[serde(
+        default,
+        alias = "session-affinity-header",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_affinity_header: Option<String>,
+    /// Top-level request-body field that carries jcode's session id, for
+    /// providers that key their prompt cache by body rather than header
+    /// (e.g. `session_affinity_body_field = "prompt_cache_key"` for DeepInfra).
+    /// Set after `extra_body`, so it wins a key both name; `""` or unset sends none.
+    #[serde(
+        default,
+        alias = "session-affinity-body-field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_affinity_body_field: Option<String>,
     /// Whether this endpoint accepts the DeepSeek-style top-level
     /// `reasoning_effort` request field (`/effort` support). When unset, jcode
     /// auto-detects it from the active model id (DeepSeek-family models
@@ -572,6 +595,8 @@ impl Default for NamedProviderConfig {
             allow_provider_pinning: false,
             models: Vec::new(),
             extra_body: None,
+            session_affinity_header: None,
+            session_affinity_body_field: None,
             supports_reasoning_effort: None,
             disable_reasoning_heuristics: false,
         }
@@ -663,6 +688,13 @@ pub struct AgentsConfig {
     /// Env override: `JCODE_SWARM_MAX_CONCURRENT_AGENTS`.
     #[serde(default = "default_swarm_max_concurrent_agents")]
     pub swarm_max_concurrent_agents: usize,
+    // HOPSOFT: nested swarm spawning. Deepest spawn-tree depth at which a new
+    // member may be created. `1` (the default) is root-only fan-out; `2`
+    // permits one nested level. Clamped to a hard maximum of `2` in code, and
+    // `0` disables spawning entirely. See `docs/hopsoft/nested-swarm.md`.
+    // Env override: `JCODE_SWARM_MAX_SPAWN_DEPTH`.
+    #[serde(default = "default_swarm_max_spawn_depth")]
+    pub swarm_max_spawn_depth: u32,
     /// Stalled-worker watchdog window in seconds. A running swarm worker with
     /// no streamed tokens, tool events, or task heartbeats for this long, and
     /// no tool currently executing, is flagged as stalled in swarm status and
@@ -683,6 +715,11 @@ fn default_swarm_stall_after_secs() -> u64 {
 
 fn default_swarm_max_concurrent_agents() -> usize {
     32
+}
+
+// HOPSOFT: nested swarm spawning defaults to today's root-only fan-out.
+fn default_swarm_max_spawn_depth() -> u32 {
+    1
 }
 
 fn default_memory_embedding_backend() -> String {
@@ -911,6 +948,16 @@ pub struct HooksConfig {
     /// Max milliseconds to wait for the pre_tool gate before failing open
     /// (default: 5000). Env override: JCODE_HOOK_PRE_TOOL_TIMEOUT_MS.
     pub pre_tool_timeout_ms: u64,
+    // HOPSOFT: pre_send is a fork-only hook (jcode-base/src/hopsoft/pre_send.rs)
+    /// Rewrite/gate hook before each request is sent to the LLM provider.
+    /// Receives the last user message text on stdin plus MESSAGE_COUNT and
+    /// TURN_FIRST. Exit 0 sends unchanged, exit 2 blocks (stderr becomes the
+    /// turn error), exit 10 rewrites (stdout replaces the message text),
+    /// anything else fails open. Env override: JCODE_HOOK_PRE_SEND.
+    pub pre_send: Option<HookCommands>,
+    /// Max milliseconds to wait for the pre_send hook before failing open
+    /// (default: 5000). Env override: JCODE_HOOK_PRE_SEND_TIMEOUT_MS.
+    pub pre_send_timeout_ms: u64,
 }
 
 impl Default for HooksConfig {
@@ -926,7 +973,9 @@ impl Default for HooksConfig {
             post_tool: None,
             post_tool_feedback: None,
             post_tool_feedback_timeout_ms: 10_000,
+            pre_send: None,
             pre_tool_timeout_ms: 5000,
+            pre_send_timeout_ms: 5000,
         }
     }
 }

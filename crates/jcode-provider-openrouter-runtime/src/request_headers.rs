@@ -75,3 +75,53 @@ pub(crate) fn apply_opencode_session_header(
 }
 
 pub(crate) const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// Fireworks routes by this header to keep a prompt's KV cache on one replica.
+pub(crate) const FIREWORKS_SESSION_AFFINITY_HEADER: &str = "x-session-affinity";
+
+fn is_fireworks_api_base(api_base: &str) -> bool {
+    reqwest::Url::parse(api_base)
+        .ok()
+        .is_some_and(|url| url.host_str() == Some("api.fireworks.ai"))
+}
+
+/// Header that carries the session id for provider-side cache affinity.
+///
+/// A profile's `session_affinity_header` wins: a name enables it on any host
+/// (a gateway in front of Fireworks), an empty value disables it. Without the
+/// key only Fireworks' own host gets one; OpenRouter pins conversations by
+/// itself and other hosts would only see noise.
+pub(crate) fn resolve_session_affinity_header(
+    configured: Option<&str>,
+    api_base: &str,
+) -> Option<HeaderName> {
+    match configured.map(str::trim) {
+        Some("") => None,
+        Some(name) => match HeaderName::from_bytes(name.as_bytes()) {
+            Ok(header) => Some(header),
+            Err(_) => {
+                jcode_base::logging::warn(&format!(
+                    "Ignoring provider `session_affinity_header`: invalid header name {name:?}"
+                ));
+                None
+            }
+        },
+        None if is_fireworks_api_base(api_base) => {
+            Some(HeaderName::from_static(FIREWORKS_SESSION_AFFINITY_HEADER))
+        }
+        None => None,
+    }
+}
+
+pub(crate) fn apply_session_affinity_header(
+    req: reqwest::RequestBuilder,
+    header: Option<&HeaderName>,
+    session_key: &str,
+) -> reqwest::RequestBuilder {
+    match header {
+        Some(header) if !session_key.is_empty() => req.header(header.clone(), session_key),
+        _ => req,
+    }
+}
+
+use reqwest::header::HeaderName;

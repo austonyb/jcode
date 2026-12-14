@@ -52,6 +52,17 @@ impl Registry {
             Arc::new(RwLock::new(McpManager::new()))
         };
 
+        // HOPSOFT: a registry serves one session at a time. Retire the previous
+        // session's manager so its owned (`shared: false`) processes, and all
+        // state inside them, cannot leak into this one, and so its pool
+        // handles are released under the session id that acquired them.
+        if let Some(previous) = self.replace_mcp_manager(Some(Arc::clone(&mcp_manager))) {
+            // Its proxies would connect-on-first-call through the retired
+            // manager, respawning the old session's server in the old dir.
+            self.reconcile_mcp_tools(Vec::new()).await;
+            previous.read().await.disconnect_all().await;
+        }
+
         // Register MCP management tool immediately (with registry for dynamic tool registration)
         let mcp_tool =
             mcp::McpManagementTool::new(Arc::clone(&mcp_manager)).with_registry(self.clone());
@@ -244,6 +255,14 @@ impl Registry {
                         continue;
                     };
                     let defs_cpu = crate::server::thread_cpu_ms() - handler_cpu;
+                    // HOPSOFT: a later registration retired this manager.
+                    // Publishing its proxies now would route the new session to
+                    // a dead one. The handshake finished after `disconnect_all`
+                    // ran on the retired manager, so drop the late connection.
+                    if !registry.is_active_mcp_manager(&mcp_manager) {
+                        let _ = mcp_manager.read().await.disconnect(&name).await;
+                        continue;
+                    }
                     let tools = crate::mcp::create_mcp_tools_from_cached(
                         &name,
                         &defs,

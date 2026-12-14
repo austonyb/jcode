@@ -53,9 +53,17 @@ impl PickerKind {
                 let pretty =
                     crate::tui::app::helpers::model_names::pretty_known_model_family(&entry.name)
                         .unwrap_or_default();
+                // HOPSOFT: the `<profile>:<model>` spec `/model` accepts, so a
+                // query typed in that form (`local-rx:qwen`) matches as one token.
+                let spec = method
+                    .strip_prefix("openai-compatible:")
+                    .map(str::trim)
+                    .filter(|profile| !profile.is_empty())
+                    .map(|profile| format!("{profile}:{}", entry.name))
+                    .unwrap_or_default();
                 format!(
-                    "{} {} {} {} {}",
-                    entry.name, pretty, provider, method, detail
+                    "{} {} {} {} {} {}",
+                    entry.name, pretty, provider, method, detail, spec
                 )
             }
         }

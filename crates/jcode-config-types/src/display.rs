@@ -92,6 +92,12 @@ pub struct DisplayConfig {
     /// always fall back to the technical detail.
     #[serde(default)]
     pub tool_call_details: bool,
+    /// Expand tool rows beyond the compact summary (default: false). When on,
+    /// bash and nushell-evaluator tool rows render their full command
+    /// soft-wrapped across lines. Complements `tool_call_details`.
+    /// HOPSOFT: fork-only display feature (docs/hopsoft/tool-call-expansion.md).
+    #[serde(default)]
+    pub tool_call_expansion: bool,
     /// Native terminal scrollbar configuration for scrollable panes
     pub native_scrollbars: NativeScrollbarConfig,
     /// Surface occasional "learn this keybinding" nudges when the user keeps
@@ -238,6 +244,8 @@ impl Default for DisplayConfig {
             show_agentgrep_output: false,
             show_bash_output: false,
             tool_call_details: false,
+            // HOPSOFT: fork-only display feature (docs/hopsoft/tool-call-expansion.md)
+            tool_call_expansion: false,
             native_scrollbars: NativeScrollbarConfig::default(),
             keybinding_hints: true,
             theme: String::new(),

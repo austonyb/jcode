@@ -24,6 +24,8 @@ impl Default for AgentsConfig {
             memory_embedding_base_url: None,
             memory_embedding_dim: None,
             swarm_max_concurrent_agents: default_swarm_max_concurrent_agents(),
+            // HOPSOFT: nested swarm spawning.
+            swarm_max_spawn_depth: default_swarm_max_spawn_depth(),
             swarm_stall_after_secs: default_swarm_stall_after_secs(),
             swarm_stall_nudge: false,
         }
@@ -33,6 +35,7 @@ impl Default for AgentsConfig {
 impl AgentsConfig {
     /// Validate an agent-supplied override before resolving any provider route.
     /// Matching is exact: a bare model never authorizes another provider's route.
+    /// HOPSOFT: entries may also be `*` or a `prefix*` pattern.
     pub fn validate_swarm_model_request(&self, model: Option<&str>) -> Result<(), &'static str> {
         let Some(model) = model else {
             return Ok(());
@@ -46,7 +49,13 @@ impl AgentsConfig {
             || !self
                 .swarm_model_allowlist
                 .iter()
-                .any(|allowed| allowed == model)
+                // HOPSOFT: `*` and `prefix*` patterns, see `hopsoft.rs`.
+                .any(|allowed| {
+                    hopsoft::swarm_allowlist_entry_matches(
+                        &hopsoft::fold_legacy_route_prefix(allowed),
+                        &hopsoft::fold_legacy_route_prefix(model),
+                    )
+                })
         {
             return Err(
                 "Requested swarm model is not in agents.swarm_model_allowlist. Omit model to use the user-configured default.",

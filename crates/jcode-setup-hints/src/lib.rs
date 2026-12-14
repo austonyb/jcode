@@ -570,6 +570,24 @@ fn write_hotkey_launch_scripts(
     Ok(plan)
 }
 
+/// Resolve the launch hotkeys the macOS installer will register, using the same
+/// config-driven path as `install_macos_hotkey_listener`, so the interactive
+/// summary reflects what is actually installed rather than a hardcoded list.
+#[cfg(target_os = "macos")]
+fn resolve_macos_launch_hotkeys() -> Vec<launch_hotkeys::ResolvedLaunchHotkey> {
+    let config = load_launch_hotkeys_config();
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "jcode".to_string());
+    let last_dir = mac_hotkey_last_dir_file()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let last_repo = mac_hotkey_last_repo_file()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    launch_hotkeys::resolve_launch_hotkeys(&config, &exe_path, &last_dir, &last_repo)
+}
+
 #[cfg(target_os = "macos")]
 fn install_macos_hotkey_listener(
     preferred_terminal: Option<MacTerminalKind>,
@@ -729,10 +747,19 @@ pub fn run_setup_hotkey(
 
         let mut state = SetupHintsState::load();
         let terminal = effective_macos_terminal();
+        let resolved_hotkeys = resolve_macos_launch_hotkeys();
         eprintln!("\x1b[1mjcode setup-hotkey\x1b[0m");
         eprintln!();
         eprintln!("  Preferred terminal: {}", terminal.label());
-        eprintln!("  Installing a LaunchAgent with three system-wide jcode launch hotkeys.");
+        eprintln!(
+            "  Installing a LaunchAgent with {} system-wide jcode launch {}.",
+            resolved_hotkeys.len(),
+            if resolved_hotkeys.len() == 1 {
+                "hotkey"
+            } else {
+                "hotkeys"
+            }
+        );
         eprintln!();
 
         match install_macos_hotkey_listener(Some(terminal)) {
@@ -748,11 +775,17 @@ pub fn run_setup_hotkey(
                 );
                 eprintln!();
                 eprintln!("  Press these anywhere, system-wide:");
-                eprintln!("    \x1b[1mCmd+;\x1b[0m       new jcode in your home directory");
-                eprintln!("    \x1b[1mCmd+'\x1b[0m       new jcode in your last project directory");
-                eprintln!(
-                    "    \x1b[1mCmd+Shift+'\x1b[0m new jcode self-dev session (last jcode repo)"
-                );
+                for hk in &resolved_hotkeys {
+                    let display = keymap::KeyChord::parse(&hk.chord)
+                        .map(|c| c.display_symbols())
+                        .unwrap_or_else(|| hk.chord.clone());
+                    let target = if hk.args.iter().any(|a| a == "self-dev") {
+                        format!("new jcode self-dev session ({})", hk.label)
+                    } else {
+                        format!("new jcode in {}", hk.label)
+                    };
+                    eprintln!("    \x1b[1m{display}\x1b[0m {target}");
+                }
                 install_cli_launch_hints_notice();
                 Ok(())
             }

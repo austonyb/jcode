@@ -2788,6 +2788,52 @@ fn handle_tool_call_details_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
+fn handle_tool_call_expansion_command(app: &mut App, trimmed: &str) -> bool {
+    if trimmed != "/tool-call-expansion" && !trimmed.starts_with("/tool-call-expansion ") {
+        return false;
+    }
+
+    let rest = trimmed
+        .strip_prefix("/tool-call-expansion")
+        .unwrap_or_default()
+        .trim();
+
+    if rest.is_empty() || matches!(rest, "show" | "status") {
+        let current = crate::config::config().display.tool_call_expansion;
+        app.push_display_message(DisplayMessage::system(format!(
+            "Tool call expansion is currently {}.\n\nWhen on, bash and nushell-evaluator tool rows render their full command soft-wrapped across lines.\n\nUse /tool-call-expansion on or /tool-call-expansion off to change it.",
+            if current { "on" } else { "off" }
+        )));
+        return true;
+    }
+
+    let Some(enabled) = parse_on_off_value(rest) else {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /tool-call-expansion (show), /tool-call-expansion on, or /tool-call-expansion off"
+                .to_string(),
+        ));
+        return true;
+    };
+
+    app.set_status_notice(format!(
+        "Tool call expansion: {}",
+        if enabled { "on" } else { "off" }
+    ));
+    match crate::config::Config::set_tool_call_expansion(enabled) {
+        Ok(()) => app.push_display_message(DisplayMessage::system(format!(
+            "Saved tool call expansion: {}. Applied to this session immediately.",
+            if enabled { "on" } else { "off" }
+        ))),
+        Err(error) => app.push_display_message(DisplayMessage::error(format!(
+            "Applied tool call expansion {} for this session, but failed to save it as the default: {}",
+            if enabled { "on" } else { "off" },
+            error
+        ))),
+    }
+
+    true
+}
+
 fn handle_show_agentgrep_output_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed != "/show-agentgrep-output" && !trimmed.starts_with("/show-agentgrep-output ") {
         return false;
@@ -3248,6 +3294,11 @@ pub(super) fn handle_display_settings_command(app: &mut App, trimmed: &str) -> b
 
 pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
     if handle_display_settings_command(app, trimmed) {
+        return true;
+    }
+
+    if handle_tool_call_expansion_command(app, trimmed) {
+        // HOPSOFT: fork-only display feature (docs/hopsoft/tool-call-expansion.md)
         return true;
     }
 

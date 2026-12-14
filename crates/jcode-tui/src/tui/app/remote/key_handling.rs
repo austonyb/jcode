@@ -10,6 +10,7 @@ use runtime_commands::ssh_runtime_command;
 use super::*;
 use crate::tui::app as app_mod;
 use crate::tui::app::PendingRemoteRewindNotice;
+use crate::tui::app::hopsoft::FilePickerExtension;
 use crate::tui::core;
 
 #[cfg(test)]

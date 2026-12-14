@@ -443,6 +443,12 @@ impl Config {
                 self.agents.swarm_max_concurrent_agents = parsed;
             }
         }
+        // HOPSOFT: nested swarm spawning depth limit.
+        if let Ok(v) = jcode_env::var("JCODE_SWARM_MAX_SPAWN_DEPTH") {
+            if let Ok(parsed) = v.trim().parse::<u32>() {
+                self.agents.swarm_max_spawn_depth = parsed;
+            }
+        }
         if let Ok(v) = jcode_env::var("JCODE_SWARM_STALL_AFTER_SECS") {
             if let Ok(parsed) = v.trim().parse::<u64>() {
                 self.agents.swarm_stall_after_secs = parsed;
@@ -577,9 +583,17 @@ impl Config {
         {
             self.hooks.post_tool_feedback_timeout_ms = parsed;
         }
+        // HOPSOFT: fork-only pre_send hook overrides
+        hook_env_override(&mut self.hooks.pre_send, "JCODE_HOOK_PRE_SEND");
         if let Ok(v) = jcode_env::var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS") {
             if let Ok(parsed) = v.trim().parse::<u64>() {
                 self.hooks.pre_tool_timeout_ms = parsed;
+            }
+        }
+        // HOPSOFT: fork-only pre_send timeout override
+        if let Ok(v) = jcode_env::var("JCODE_HOOK_PRE_SEND_TIMEOUT_MS") {
+            if let Ok(parsed) = v.trim().parse::<u64>() {
+                self.hooks.pre_send_timeout_ms = parsed;
             }
         }
 

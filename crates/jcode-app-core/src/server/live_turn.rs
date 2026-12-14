@@ -229,7 +229,8 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         }
         match result {
             Ok(()) => {
-                update_member_status_with_report(
+                // HOPSOFT: `waiting` instead of `ready` while spawned members still work.
+                super::hopsoft::swarm_waiting::update_turn_end_status_with_report(
                     &session_id,
                     "ready",
                     None,

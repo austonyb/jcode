@@ -1,6 +1,12 @@
 [package]
 name = "jcode"
-version = "1.8.0"
+# HOPSOFT: the fork marker is a SemVer PRE-RELEASE (`-hopsoft`), never build
+# metadata (`+hopsoft`). `jcode-build-meta`'s `semver_core` splits the version
+# at the first `-`, so this suffix is stripped for update comparison and the
+# base version stays 1.8.0. A `+` suffix is not stripped, the patch component
+# fails to parse, and the base version silently falls back to 0.0.0, which
+# would make every upstream release look newer than this build.
+version = "1.8.0-hopsoft"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false

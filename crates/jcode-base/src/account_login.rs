@@ -496,11 +496,8 @@ pub async fn sign_in_with_local_identity(
     {
         return Ok(Some(approved));
     }
-    if let Ok((_, token)) = crate::auth::antigravity::fresh_id_token().await
-        && let Some(approved) = try_token("google", token).await
-    {
-        return Ok(Some(approved));
-    }
+    // Antigravity has no jcode-side credential to prove an email with: its
+    // OAuth belongs to the official `agy` CLI, which keeps its own tokens.
     Ok(None)
 }
 
@@ -539,11 +536,6 @@ pub fn has_local_identity_for(email: &str) -> bool {
             })
         || matches(
             crate::auth::gemini::load_tokens()
-                .ok()
-                .and_then(|t| t.email),
-        )
-        || matches(
-            crate::auth::antigravity::load_tokens()
                 .ok()
                 .and_then(|t| t.email),
         )

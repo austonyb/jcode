@@ -83,8 +83,10 @@ mod copy_selection;
 mod debug;
 mod dictation;
 mod event_wrappers;
+// HOPSOFT: File picker module moved to hopsoft/ directory for isolation
 mod handterm_native_scroll;
 pub(crate) mod helpers;
+mod hopsoft;
 mod hotkey_feedback;
 pub(crate) mod idle_animation_repaint;
 mod idle_heap_release;
@@ -1740,6 +1742,8 @@ pub struct App {
     // Push-to-talk captured outside this client (`jcode companion`), with the
     // time it was last updated so a vanished sender cannot leave it stuck.
     external_voice: Option<(crate::protocol::VoiceActivity, Instant)>,
+    /// HOPSOFT: File picker overlay state for Ctrl+T file selection.
+    file_picker: Arc<RwLock<hopsoft::FilePickerState>>,
     // Optional configured keybinding for accepting the post-error fallback offer
     fallback_switch_key: OptionalBinding,
     // Config reload generation the keybinding snapshot above was parsed at.
@@ -2719,6 +2723,8 @@ impl App {
         }
     }
 }
+
+// HOPSOFT: File picker methods moved to hopsoft/app_ext.rs for better isolation
 
 // The cache-relevant projection lives in `jcode-message-types` (re-exported
 // through `crate::message`) so this local path and the server event path in

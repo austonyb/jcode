@@ -1,4 +1,4 @@
-//! Antigravity pure protocol types plus the credentialed catalog fetch
+//! Antigravity pure protocol types plus the persisted warm-catalog cache
 //! (compatibility shim).
 //!
 //! The Antigravity provider *runtime* (`AntigravityProvider`) now lives in the
@@ -6,23 +6,29 @@
 //! not rebuild the base -> app-core -> tui spine. The binary's composition
 //! root registers it via [`crate::provider::external`].
 //!
-//! Base keeps two things here:
-//! - re-exports of the pure request/response types and helpers (from
-//!   `jcode-provider-antigravity`) at their historical paths, and
-//! - the credentialed `fetchAvailableModels` catalog snapshot, because base's
-//!   `/usage` report needs per-model quota data without a runtime instance.
+//! Base keeps re-exports of the pure request/response types and helpers (from
+//! `jcode-provider-antigravity`) at their historical paths, plus the persisted
+//! warm catalog that the header's account inventory reads.
+//!
+//! There is deliberately **no** credentialed call here. Antigravity
+//! authentication belongs exclusively to the official `agy` CLI
+//! (see [`crate::auth::antigravity`]), so catalog discovery and `/usage` quota
+//! data come from the ACP session `agy` owns, never from a jcode-held Google
+//! OAuth token against a private Cloud Code endpoint.
 
-use crate::auth::antigravity as antigravity_auth;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::Utc;
 
 pub use jcode_provider_antigravity::is_known_model;
+// Deliberately narrow: the request-shaping surface of the private Cloud Code
+// API (the IDE-impersonating `X-Goog-Api-Client`, user agent and client
+// metadata headers, and the `fetchAvailableModels` response type and parser)
+// is NOT re-exported here. Nothing in jcode may assemble such a request, so
+// base does not hand the pieces out.
 pub use jcode_provider_antigravity::{
-    AVAILABLE_MODELS, CatalogModel, CatalogSnapshot, DEFAULT_FALLBACK_MODEL,
-    FetchAvailableModelsResponse, PersistedCatalog, X_GOOG_API_CLIENT,
-    antigravity_compatible_schema, antigravity_user_agent, catalog_is_stale, catalog_model_detail,
-    client_metadata_header, fetch_models_api_url, is_retryable_empty_turn,
-    merge_antigravity_model_ids, parse_fetch_available_models_response, remap_unsupported_model,
+    AVAILABLE_MODELS, CatalogModel, CatalogSnapshot, DEFAULT_FALLBACK_MODEL, PersistedCatalog,
+    antigravity_compatible_schema, catalog_is_stale, catalog_model_detail, is_retryable_empty_turn,
+    merge_antigravity_model_ids, remap_unsupported_model,
 };
 
 /// Path of the persisted warm-catalog cache shared by the runtime crate and
@@ -58,20 +64,6 @@ struct PersistedCatalogRef<'a> {
     endpoint: Option<String>,
 }
 
-#[derive(serde::Serialize)]
-struct FetchAvailableModelsRequest<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    project: Option<&'a str>,
-}
-
-impl<'a> FetchAvailableModelsRequest<'a> {
-    fn new(project_id: Option<&'a str>) -> Self {
-        Self {
-            project: project_id.filter(|value| !value.trim().is_empty()),
-        }
-    }
-}
-
 /// Persist the warm catalog so later processes skip the cold fetch.
 pub fn persist_catalog(snapshot: &CatalogSnapshot) {
     if snapshot.models.is_empty() {
@@ -93,88 +85,6 @@ pub fn persist_catalog(snapshot: &CatalogSnapshot) {
             error
         ));
     }
-}
-
-async fn fetch_available_models_with_project(
-    client: &reqwest::Client,
-    access_token: &str,
-    project_id: Option<&str>,
-) -> Result<CatalogSnapshot> {
-    let request = FetchAvailableModelsRequest::new(project_id);
-
-    let response = client
-        .post(fetch_models_api_url())
-        .header(
-            reqwest::header::AUTHORIZATION,
-            format!("Bearer {}", access_token),
-        )
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::USER_AGENT, antigravity_user_agent())
-        .header(
-            reqwest::header::HeaderName::from_static("x-goog-api-client"),
-            X_GOOG_API_CLIENT,
-        )
-        .header(
-            reqwest::header::HeaderName::from_static("client-metadata"),
-            client_metadata_header(),
-        )
-        .json(&request)
-        .send()
-        .await
-        .context("Failed to fetch Antigravity model catalog")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = crate::util::http_error_body(response, "HTTP error").await;
-        anyhow::bail!(
-            "Antigravity model catalog request failed ({}): {}",
-            status,
-            body.trim()
-        );
-    }
-
-    let parsed: FetchAvailableModelsResponse = response
-        .json()
-        .await
-        .context("Failed to decode Antigravity model catalog response")?;
-    Ok(parse_fetch_available_models_response(&parsed))
-}
-
-/// Fetch the live Antigravity model catalog using the resolved Google OAuth
-/// credential, trying the stored project id, then a freshly-resolved project
-/// id, then no project.
-///
-/// Shared by the runtime crate's prefetch/doctor paths and base's `/usage`
-/// report (per-model `remaining_fraction` quota + reset times).
-pub async fn fetch_catalog_snapshot(client: &reqwest::Client) -> Result<CatalogSnapshot> {
-    let mut tokens = antigravity_auth::load_or_refresh_tokens().await?;
-
-    if let Some(project_id) = tokens
-        .project_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        && let Ok(snapshot) =
-            fetch_available_models_with_project(client, &tokens.access_token, Some(project_id))
-                .await
-        && !snapshot.models.is_empty()
-    {
-        return Ok(snapshot);
-    }
-
-    if let Ok(project_id) = antigravity_auth::fetch_project_id(&tokens.access_token).await {
-        tokens.project_id = Some(project_id.clone());
-        let _ = antigravity_auth::save_tokens(&tokens);
-        if let Ok(snapshot) =
-            fetch_available_models_with_project(client, &tokens.access_token, Some(&project_id))
-                .await
-            && !snapshot.models.is_empty()
-        {
-            return Ok(snapshot);
-        }
-    }
-
-    fetch_available_models_with_project(client, &tokens.access_token, None).await
 }
 
 #[cfg(test)]
@@ -216,35 +126,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn borrowed_project_matches_legacy_bytes_and_builder_owns_body() {
-        let client = reqwest::Client::new();
-        for project in [
-            None,
-            Some(""),
-            Some(" \t\n"),
-            Some("project"),
-            Some("  project  "),
-            Some(" 项目🦀 "),
-        ] {
-            let legacy = match project.filter(|value| !value.trim().is_empty()) {
-                Some(value) => serde_json::json!({ "project": value }),
-                None => serde_json::json!({}),
-            };
-            let expected = serde_json::to_vec(&legacy).unwrap();
-            let builder = {
-                let owned_project = project.map(str::to_owned);
-                let borrowed = FetchAvailableModelsRequest::new(owned_project.as_deref());
-                assert_eq!(serde_json::to_vec(&borrowed).unwrap(), expected);
-                client
-                    .post("https://example.invalid/catalog")
-                    .json(&borrowed)
-            };
-            let request = builder.build().unwrap();
-            assert_eq!(request.body().unwrap().as_bytes().unwrap(), expected);
         }
     }
 }

@@ -1750,17 +1750,20 @@ pub(super) async fn update_member_status_with_report_tldr(
         let should_notify_coordinator = status_changed
             && ((status == "completed")
                 || (report_back_to_session_id.is_some()
-                    && matches!(old_status.as_str(), "running" | "streaming" | "thinking" | "running_stale")
+                    // HOPSOFT: a `waiting` sub-coordinator owes its parent the same report.
+                    && super::hopsoft::swarm_waiting::status_owes_report(&old_status)
                     && matches!(status, "ready" | "failed" | "stopped"))
                 // A crash is never routine: notify whoever is responsible
                 // (owner, else coordinator) whenever a member dies while it
                 // was doing or holding work, so worker deaths cannot pass
                 // silently.
                 || (status == "crashed"
-                    && matches!(
-                        old_status.as_str(),
-                        "running" | "running_stale" | "queued"
-                    )));
+                    // HOPSOFT: a sub-coordinator that dies while `waiting` still holds work.
+                    && (super::hopsoft::swarm_waiting::is_waiting(&old_status)
+                        || matches!(
+                            old_status.as_str(),
+                            "running" | "running_stale" | "queued"
+                        ))));
         if should_notify_coordinator {
             let fallback_coordinator_id =
                 if report_back_to_session_id.as_deref() == Some(session_id) {

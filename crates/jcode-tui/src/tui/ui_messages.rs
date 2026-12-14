@@ -31,6 +31,9 @@ use todo_stages::{agent_roster_spans, push_stage_pips, render_todo_item_line};
 use super::*;
 #[path = "ui_messages_cache.rs"]
 mod cache_support;
+// HOPSOFT: tool-call-expansion render logic + tests live in their own submodule.
+#[path = "ui_messages/hopsoft.rs"]
+pub(super) mod hopsoft;
 use crate::message::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,
     parse_background_task_notification_markdown,

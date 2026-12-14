@@ -1092,12 +1092,17 @@ impl RouteSelection {
     }
 }
 
-/// Grok Build routing spec: `grok-4.6` and `grok-build:grok-4.6` both become
-/// `grok-build:grok-4.6` so `MultiProvider::set_model` dispatches to the Grok
+/// Grok Build routing spec: `grok-4.6` and `grok-oauth:grok-4.6` both become
+/// `grok-oauth:grok-4.6` so `MultiProvider::set_model` dispatches to the Grok
 /// Build runtime instead of treating the bare id as the active provider's model.
 pub fn grok_build_model_spec(model: &str) -> String {
-    let bare = model.strip_prefix("grok-build:").unwrap_or(model).trim();
-    format!("grok-build:{bare}")
+    let model = model.trim();
+    let bare = model
+        .strip_prefix("grok-oauth:")
+        .or_else(|| model.strip_prefix("grok-build:"))
+        .unwrap_or(model)
+        .trim();
+    format!("grok-oauth:{bare}")
 }
 
 /// OpenRouter catalog id for a bare model: claude models gain an `anthropic/`

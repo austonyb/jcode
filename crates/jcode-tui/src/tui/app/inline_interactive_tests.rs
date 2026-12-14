@@ -284,6 +284,44 @@ fn model_picker_literal_multi_word_match_outranks_heavily_used_loose_match() {
 }
 
 #[test]
+fn model_picker_matches_gateway_profile_prefix() {
+    let gateway = |name: &str, profile: &str| {
+        let mut entry = picker_entry(name, profile, 0);
+        entry.options = vec![picker_option_with_method(
+            profile,
+            &format!("openai-compatible:{profile}"),
+        )];
+        entry
+    };
+    let mut picker = InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered: vec![0, 1, 2],
+        entries: vec![
+            gateway("mlx-community/gemma-4-31b-it-4bit", "local-rx"),
+            gateway("deepseek-v4.1-flash:1017", "ollama-cloud"),
+            gateway("ddalcu/Qwen3.8-27B-MLX-Serve-4bit", "local-rx"),
+        ],
+        selected: 0,
+        column: 0,
+        filter: "local-rx".to_string(),
+        preview: false,
+    };
+
+    App::apply_inline_interactive_filter(&mut picker);
+    let mut matched = picker.filtered.clone();
+    matched.sort();
+    assert_eq!(matched, vec![0, 2], "bare profile name lists its models");
+
+    picker.filter = "local-rx:qwen".to_string();
+    App::apply_inline_interactive_filter(&mut picker);
+    assert_eq!(picker.filtered, vec![2], "profile:model spec narrows");
+
+    picker.filter = "local-rx qwen".to_string();
+    App::apply_inline_interactive_filter(&mut picker);
+    assert_eq!(picker.filtered, vec![2], "space-separated form narrows too");
+}
+
+#[test]
 fn model_picker_fuzzy_filter_tolerates_common_typos() {
     let mut picker = InlineInteractiveState {
         kind: PickerKind::Model,

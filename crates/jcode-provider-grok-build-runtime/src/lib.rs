@@ -37,7 +37,8 @@ pub fn default_model() -> String {
     jcode_base::auth::lifecycle::preferred_model_for_provider("grok-build", GROK_BUILD_MODELS)
         .unwrap_or_else(|| DEFAULT_MODEL.to_string())
 }
-const ROUTE_PREFIX: &str = "grok-build:";
+const ROUTE_PREFIX: &str = "grok-oauth:";
+const LEGACY_ROUTE_PREFIX: &str = "grok-build:";
 /// Stable route api_method (kept for saved sessions and `/model` routing).
 pub const ROUTE_API_METHOD: &str = "grok-build-acp";
 
@@ -78,7 +79,11 @@ impl Default for GrokBuildProvider {
 
 fn normalize_model(model: &str) -> Option<&str> {
     let model = model.trim();
-    let model = model.strip_prefix(ROUTE_PREFIX).unwrap_or(model).trim();
+    let model = model
+        .strip_prefix(ROUTE_PREFIX)
+        .or_else(|| model.strip_prefix(LEGACY_ROUTE_PREFIX))
+        .unwrap_or(model)
+        .trim();
     (!model.is_empty()).then_some(model)
 }
 

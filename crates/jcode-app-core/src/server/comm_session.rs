@@ -10,7 +10,6 @@ use super::{
     persist_swarm_state_for, record_swarm_event, record_swarm_event_for_session,
     remove_background_tool_signal, remove_session_channel_subscriptions, remove_session_from_swarm,
     remove_session_interrupt_queue, set_member_task_label, truncate_detail, update_member_status,
-    update_member_status_with_report,
 };
 use crate::config::SwarmSpawnMode;
 use crate::protocol::{NotificationType, ServerEvent};
@@ -379,12 +378,15 @@ pub(super) async fn spawn_swarm_agent(
     soft_interrupt_queues: &SessionInterruptQueues,
     client_connections: &ClientConnections,
 ) -> anyhow::Result<String> {
-    let agents_config = &crate::config::config().agents;
+    let resolved_working_dir =
+        resolve_spawn_working_dir(working_dir, req_session_id, sessions, swarm_members).await;
+    // HOPSOFT: the spawning project's `.ai.models.toml` `swarm` list is the enforced swarm allowlist.
+    let agents_config = &crate::hopsoft::project_models::agents_for_dir(
+        resolved_working_dir.as_deref().map(std::path::Path::new),
+    );
     agents_config
         .validate_swarm_model_request(requested_model.as_deref())
         .map_err(anyhow::Error::msg)?;
-    let resolved_working_dir =
-        resolve_spawn_working_dir(working_dir, req_session_id, sessions, swarm_members).await;
     let coordinator = resolve_coordinator_spawn_identity(req_session_id, sessions).await;
     let coordinator_is_canary = coordinator.is_canary;
     // Capture the requesting client's terminal env so spawn hooks place the new
@@ -421,16 +423,23 @@ pub(super) async fn spawn_swarm_agent(
         spawn_route_api_method,
     ));
 
+    // HOPSOFT: nested swarm spawning. Append the new member's spawn-tree position (depth, may it spawn); unchanged from upstream at the default.
+    let prompt_message = super::hopsoft::nested_swarm::prompt_with_spawn_context(
+        &*swarm_members.read().await,
+        req_session_id,
+        initial_message.as_deref(),
+    );
+
     // Validate the explicit lane before allocating or launching a worker.
     let mut startup_message = if let Some(lane_id) = lane_id.as_deref() {
         let brief = super::swarm_todo_link::assignment_brief(req_session_id, lane_id, "")
             .ok_or_else(|| anyhow::anyhow!("Todo lane {lane_id} has no open tasks"))?;
         Some(super::swarm_todo_link::spawn_lane_message(
-            initial_message.as_deref(),
+            prompt_message.as_deref(),
             &brief,
         ))
     } else {
-        initial_message.clone()
+        prompt_message.clone()
     };
 
     let visible_spawn = match resolved_spawn_mode {
@@ -456,7 +465,7 @@ pub(super) async fn spawn_swarm_agent(
                         lane_id,
                     )?;
                     let message = super::swarm_todo_link::spawn_lane_message(
-                        initial_message.as_deref(),
+                        prompt_message.as_deref(),
                         &brief,
                     );
                     persist_headed_startup_message(session_id, &message);
@@ -525,7 +534,7 @@ pub(super) async fn spawn_swarm_agent(
         let brief =
             super::swarm_todo_link::seed_spawn_lane(req_session_id, &new_session_id, lane_id)?;
         startup_message = Some(super::swarm_todo_link::spawn_lane_message(
-            initial_message.as_deref(),
+            prompt_message.as_deref(),
             &brief,
         ));
     }
@@ -641,7 +650,8 @@ pub(super) async fn spawn_swarm_agent(
                     Ok(()) => ("ready", None),
                     Err(error) => ("failed", Some(truncate_detail(&error.to_string(), 120))),
                 };
-                update_member_status_with_report(
+                // HOPSOFT: `waiting` instead of `ready` while spawned members still work.
+                super::hopsoft::swarm_waiting::update_turn_end_status_with_report(
                     &sid_clone,
                     new_status,
                     new_detail,
@@ -1050,7 +1060,9 @@ fn swarm_member_status_is_stale_for_coordination(status: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn ensure_spawn_coordinator_swarm(
+// HOPSOFT: `pub(super)` so the nested-swarm tests can exercise this admission
+// path directly (upstream: private to this module).
+pub(super) async fn ensure_spawn_coordinator_swarm(
     id: u64,
     req_session_id: &str,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
@@ -1064,7 +1076,9 @@ async fn ensure_spawn_coordinator_swarm(
         swarm_id,
         from_name,
         is_root,
-        root_session_id,
+        // HOPSOFT: the depth gate names the requester's depth and the config
+        // key rather than the root, so the root id is no longer read here.
+        _root_session_id,
         coordinator_id,
         coordinator_is_stale,
         live_member_count,
@@ -1146,14 +1160,18 @@ async fn ensure_spawn_coordinator_swarm(
         return None;
     };
 
-    // Swarms are deliberately one-level fan-out: only the root session may
-    // create workers.
-    if !is_root {
+    // HOPSOFT: nested swarm spawning. Upstream refuses every non-root spawn
+    // unconditionally; the gate is now the configured depth limit, which
+    // defaults to root-only fan-out. Depth comes from the live report-back
+    // chain, so reparenting keeps it correct.
+    if let Err(message) = super::hopsoft::nested_swarm::check_spawn_permission(
+        &*swarm_members.read().await,
+        req_session_id,
+        super::hopsoft::nested_swarm::configured_max_spawn_depth(),
+    ) {
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
-            message: format!(
-                "Recursive swarm spawning is disabled. Only the root session ({root_session_id}) may spawn agents."
-            ),
+            message,
             retry_after_secs: None,
         });
         return None;

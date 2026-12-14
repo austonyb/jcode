@@ -89,6 +89,14 @@ fn spawn_header_capturing_server() -> (std::net::SocketAddr, std::sync::mpsc::Re
 }
 
 fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
+    captured_request_with_affinity(host, conversation_id, None)
+}
+
+fn captured_request_with_affinity(
+    host: &str,
+    conversation_id: &str,
+    session_affinity: Option<(reqwest::header::HeaderName, String)>,
+) -> String {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -109,6 +117,7 @@ fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
             },
             false,
             conversation_id.to_string(),
+            session_affinity,
             serde_json::json!({"model": "m", "messages": [], "stream": true}),
             false,
             tx,
@@ -202,6 +211,91 @@ fn issue_2020_explicit_none_respects_compatible_profile_opt_in_on_wire() {
         );
         assert!(body.get("reasoning").is_none(), "{body}");
     }
+}
+
+#[test]
+fn session_affinity_header_targets_fireworks_and_configured_profiles() {
+    let fireworks = "https://api.fireworks.ai/inference/v1";
+    let gateway = "http://127.0.0.1/fireworks/v1";
+    let affinity = |configured: Option<&str>, base: &str| {
+        resolve_session_affinity_header(configured, base).map(|h| h.as_str().to_string())
+    };
+
+    assert_eq!(
+        affinity(None, fireworks).as_deref(),
+        Some(FIREWORKS_SESSION_AFFINITY_HEADER)
+    );
+    assert_eq!(
+        affinity(Some("x-session-affinity"), gateway).as_deref(),
+        Some("x-session-affinity")
+    );
+    assert_eq!(
+        affinity(Some("X-Custom-Affinity"), fireworks).as_deref(),
+        Some("x-custom-affinity"),
+        "the profile key wins over the built-in host match"
+    );
+    assert_eq!(affinity(None, gateway), None);
+    assert_eq!(affinity(Some(""), fireworks), None, "empty opts out");
+    assert_eq!(affinity(Some("bad header"), gateway), None);
+    assert_eq!(affinity(None, "https://openrouter.ai/api/v1"), None);
+    assert_eq!(affinity(None, "https://opencode.ai/zen/go/v1"), None);
+}
+
+#[test]
+fn session_affinity_tracks_bound_session_and_forks_start_unbound() {
+    let provider = OpenRouterProvider {
+        api_base: "https://api.fireworks.ai/inference/v1".into(),
+        ..make_custom_compatible_provider()
+    };
+    let key = |p: &OpenRouterProvider| p.session_affinity().map(|(_, key)| key);
+
+    // Before binding: the instance's stable conversation id.
+    assert_eq!(key(&provider), Some(provider.conversation_id.clone()));
+    assert_eq!(key(&provider), key(&provider));
+
+    provider.set_session_id("");
+    assert_eq!(key(&provider), Some(provider.conversation_id.clone()));
+    provider.set_session_id("session_parent");
+    assert_eq!(key(&provider).as_deref(), Some("session_parent"));
+
+    let fork = provider.fork_concrete();
+    assert_ne!(
+        key(&fork).as_deref(),
+        Some("session_parent"),
+        "a fork must not inherit the parent's binding"
+    );
+    assert_eq!(key(&fork), Some(fork.conversation_id.clone()));
+    fork.set_session_id("session_child");
+    assert_eq!(key(&fork).as_deref(), Some("session_child"));
+    assert_eq!(
+        key(&provider).as_deref(),
+        Some("session_parent"),
+        "rebinding a fork must not touch the parent"
+    );
+
+    let unrelated = make_custom_compatible_provider();
+    unrelated.set_session_id("session_parent");
+    assert!(unrelated.session_affinity().is_none());
+}
+
+#[test]
+fn session_affinity_header_is_sent_on_the_wire_when_resolved() {
+    // Host matching is covered above; loopback keeps a system proxy from
+    // intercepting the request the way it can for a named host.
+    let header = resolve_session_affinity_header(None, "https://api.fireworks.ai/v1");
+    let raw = captured_request_with_affinity(
+        "127.0.0.1",
+        "conv-1",
+        header.map(|h| (h, "session_wire".to_string())),
+    )
+    .to_ascii_lowercase();
+    assert!(
+        raw.contains("x-session-affinity: session_wire"),
+        "request lacked the resolved affinity header:\n{raw}"
+    );
+
+    let raw = captured_request_with_affinity("127.0.0.1", "conv-2", None).to_ascii_lowercase();
+    assert!(!raw.contains("x-session-affinity"), "{raw}");
 }
 
 #[test]
@@ -515,6 +609,110 @@ fn named_azure_openai_profile_keeps_chat_protocol_and_named_route() {
     assert_eq!(body["model"], "custom-chat-deployment");
     assert!(body.get("messages").is_some());
     assert!(body.get("input").is_none());
+}
+
+#[test]
+fn named_profile_session_affinity_header_reaches_the_wire() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let capture = |header: Option<&str>| {
+        let (api_base, captured) = spawn_single_response_chat_server();
+        let profile = jcode_base::config::NamedProviderConfig {
+            base_url: api_base,
+            api_key: Some("test-key".into()),
+            default_model: Some("fw-model".into()),
+            session_affinity_header: header.map(str::to_string),
+            ..Default::default()
+        };
+        let provider =
+            OpenRouterProvider::new_named_openai_compatible("fireworks-gw", &profile).unwrap();
+        provider.set_session_id("session_gateway");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut stream = provider
+                .complete(&[Message::user("hello")], &[], "test", None)
+                .await
+                .unwrap();
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        });
+        captured
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .to_ascii_lowercase()
+    };
+
+    let raw = capture(Some("x-session-affinity"));
+    assert!(
+        raw.contains("x-session-affinity: session_gateway"),
+        "configured gateway profile lacked the affinity header:\n{raw}"
+    );
+    let raw = capture(None);
+    assert!(
+        !raw.contains("x-session-affinity"),
+        "a 127.0.0.1 profile without the key must not send it:\n{raw}"
+    );
+}
+
+#[test]
+fn named_profile_session_affinity_body_field_reaches_the_wire() {
+    let _lock = ENV_LOCK.lock();
+    let _namespace = EnvVarGuard::remove("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let capture = |field: Option<&str>, bind: bool| {
+        let (api_base, captured) = spawn_single_response_chat_server();
+        let profile = jcode_base::config::NamedProviderConfig {
+            base_url: api_base,
+            api_key: Some("test-key".into()),
+            default_model: Some("di-model".into()),
+            // A fixed key in extra_body must lose to the per-session one.
+            extra_body: Some(serde_json::json!({"prompt_cache_key": "fixed"})),
+            session_affinity_body_field: field.map(str::to_string),
+            ..Default::default()
+        };
+        let provider =
+            OpenRouterProvider::new_named_openai_compatible("deepinfra-gw", &profile).unwrap();
+        if bind {
+            provider.set_session_id("session_deepinfra");
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut stream = provider
+                .complete(&[Message::user("hello")], &[], "test", None)
+                .await
+                .unwrap();
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        });
+        let raw = captured.recv_timeout(Duration::from_secs(5)).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        (raw.to_ascii_lowercase(), body)
+    };
+
+    let (raw, body) = capture(Some("prompt_cache_key"), true);
+    assert_eq!(body["prompt_cache_key"], "session_deepinfra");
+    assert!(
+        !raw.contains("x-session-affinity"),
+        "the body field must not also enable the header:\n{raw}"
+    );
+    let (_, body) = capture(Some("prompt_cache_key"), false);
+    let unbound = body["prompt_cache_key"].as_str().unwrap();
+    assert!(
+        uuid::Uuid::parse_str(unbound).is_ok(),
+        "an unbound provider falls back to its conversation id, got {unbound}"
+    );
+    for field in [None, Some(""), Some("  ")] {
+        let (_, body) = capture(field, true);
+        assert_eq!(body["prompt_cache_key"], "fixed", "field {field:?}");
+    }
 }
 
 #[test]

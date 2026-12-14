@@ -194,6 +194,19 @@ impl Agent {
             .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
+
+            // HOPSOFT: Run the fork's `pre_send` hook chain before this request
+            // reaches the provider. Mirrors the streaming path: a rewrite
+            // applies to a local copy only, so the session keeps what the user
+            // typed.
+            let pre_send_rewrite = self
+                .apply_pre_send_hook(
+                    send_messages,
+                    Self::pre_send_is_first_request_of_turn(send_messages),
+                )
+                .await?;
+            let send_messages = pre_send_rewrite.as_deref().unwrap_or(send_messages);
+
             self.last_status_detail = None;
             self.provider.set_session_id(&self.session.id);
             self.provider

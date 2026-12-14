@@ -30,7 +30,7 @@ import tempfile
 import time
 
 AUTH_FILES = ("auth.json", "anthropic-auth.json", "openai-auth.json",
-              "gemini_oauth.json", "antigravity_oauth.json")
+              "gemini_oauth.json")
 
 
 HEAP_MALLOC_CONF = "prof:true,prof_active:true,prof_accum:true,lg_prof_sample:16"

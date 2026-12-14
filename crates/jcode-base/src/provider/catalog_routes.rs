@@ -374,6 +374,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
     let routes_started = std::time::Instant::now();
     provider.spawn_anthropic_catalog_refresh_if_needed();
     provider.spawn_openai_catalog_refresh_if_needed();
+    provider.ensure_grok_build_profile_installed();
 
     let mut routes = Vec::new();
     let mut openrouter_stats = OpenRouterRouteStats::default();
@@ -462,7 +463,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
 
     if let Some(grok) = ProviderRegistry::new(provider).compatible_profile(GROK_BUILD_PROFILE_ID) {
         for mut route in grok.model_routes() {
-            route.model = format!("grok-build:{}", route.model);
+            route.model = format!("grok-oauth:{}", route.model);
             route.provider = "Grok Build".to_string();
             route.api_method = "grok-build-acp".to_string();
             if !routes.iter().any(|existing| {
@@ -666,7 +667,13 @@ fn append_openai_compatible_profile_routes(
         if active_direct_openai_compatible_api_method.as_deref() == Some(api_method.as_str()) {
             continue;
         }
-        let named_routes = named_provider_profile_routes(profile_name, profile_config);
+        let mut named_routes = named_provider_profile_routes(profile_name, profile_config);
+        // HOPSOFT: a catalog-only gateway offers its cached live catalog too.
+        named_routes.extend(crate::hopsoft::profile_catalog::live_catalog_routes(
+            profile_name,
+            profile_config,
+            &named_routes,
+        ));
         added_any |= !named_routes.is_empty();
         routes.extend(named_routes);
     }

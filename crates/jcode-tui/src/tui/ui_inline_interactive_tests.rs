@@ -136,8 +136,10 @@ fn model_suggestions_align_provider_and_method_columns() {
             .collect();
         let column =
             |row: usize, label: &str| display_width(&texts[row][..texts[row].find(label).unwrap()]);
-        assert_eq!(column(0, "openai"), column(1, "Anthropic"));
-        assert_eq!(column(0, "oauth"), column(1, "api key"));
+        // Row 0 (`openai`/`oauth`) has no convention spec and keeps its labels;
+        // row 1 (`openai-api-key`) shows its spec prefix and channel.
+        assert_eq!(column(0, "openai"), column(1, "openai-api"));
+        assert_eq!(column(0, "· oauth"), column(1, "· api"));
         assert!(texts[0].contains("default current"));
         assert!(texts[1].contains("Sep 2026"));
     }
@@ -389,7 +391,7 @@ fn oauth_row_displays_email_instead_of_account_label() {
     route.detail = "[global] account f***n@example.com".into();
     assert!(route_method_display(route).contains("f***n@example.com"));
     route.api_method = "openai-api-key".into();
-    assert_eq!(route_method_display(route), "api key");
+    assert_eq!(route_method_display(route), "api");
 }
 
 #[test]
@@ -607,4 +609,35 @@ fn agent_target_picker_uses_specific_column_labels() {
     assert_eq!(picker.secondary_label(false), "MODEL");
     assert_eq!(picker.tertiary_label(), "CONFIG");
     assert!(!picker.shows_default_shortcut_hint());
+}
+
+#[test]
+fn picker_shows_spec_prefix_and_channel() {
+    let mut picker = sample_picker();
+    let route = &mut picker.entries[0].options[0];
+    for (provider, method, prefix, channel) in [
+        ("Anthropic", "claude-oauth", "claude-oauth", "oauth"),
+        ("Grok Build", "grok-build-acp", "grok-oauth", "oauth"),
+        ("Anthropic", "api-key", "claude-api", "api"),
+        (
+            "vultr-proxy",
+            "openai-compatible:vultr-proxy",
+            "vultr-proxy",
+            "proxy",
+        ),
+    ] {
+        route.provider = provider.into();
+        route.api_method = method.into();
+        assert_eq!(
+            route_provider_display(provider, method),
+            prefix,
+            "{provider}"
+        );
+        assert_eq!(route_method_display(route), channel, "{provider}");
+    }
+    // No channel suffix: today's labels stay.
+    route.provider = "Copilot".into();
+    route.api_method = "copilot".into();
+    assert_eq!(route_provider_display("Copilot", "copilot"), "Copilot");
+    assert_eq!(route_method_display(route), "copilot");
 }

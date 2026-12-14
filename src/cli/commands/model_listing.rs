@@ -14,6 +14,8 @@ struct ModelListReport {
 struct ModelListRouteReport {
     provider: String,
     model: String,
+    /// HOPSOFT: the fully routed spec, so a caller can feed it back verbatim.
+    spec: String,
     method: String,
     available: bool,
 }
@@ -81,6 +83,8 @@ pub async fn run_model_command(
                 .map(|route| ModelListRouteReport {
                     provider: cli_route_provider_display(&route.provider, &route.api_method),
                     model: route.model.clone(),
+                    spec: crate::provider::RouteSelection::from_model_route(route)
+                        .routed_model_spec(),
                     method: cli_api_method_display(&route.api_method),
                     available: route.available,
                 })

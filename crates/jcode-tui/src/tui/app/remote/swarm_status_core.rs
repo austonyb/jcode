@@ -54,7 +54,10 @@ fn classify(prev_status: &str, next_status: &str) -> Option<Transition> {
         // `ready` is the default completion-report status, but it is also the
         // idle state a fresh agent enters on startup. Only count it as "done"
         // when the agent was actually working (or stuck) before.
-        "ready" if is_active_status(prev_status) || prev_status == "blocked" => {
+        // HOPSOFT: a sub-coordinator leaving `waiting` for `ready` has finished.
+        "ready"
+            if is_active_status(prev_status) || matches!(prev_status, "blocked" | "waiting") =>
+        {
             Some(Transition::Done)
         }
         "failed" | "crashed" => Some(Transition::Failed),

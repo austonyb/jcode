@@ -7,7 +7,7 @@
 //! directory listing:
 //!
 //! - Jcode home: `account-pool.json` (rotation order, no secrets),
-//!   `gemini_oauth.json`, `antigravity_oauth.json` and the Muse subscription
+//!   `gemini_oauth.json` and the Muse subscription
 //!   store.
 //! - Jcode config dir: every provider API-key env file the router loads
 //!   (OpenAI-compatible catalog and Muse profiles, the fixed first-party files,
@@ -143,7 +143,6 @@ pub fn jcode_home_files() -> &'static [&'static str] {
     &[
         ACCOUNT_POOL_FILE,
         "gemini_oauth.json",
-        "antigravity_oauth.json",
         "muse_subscription.json",
     ]
 }

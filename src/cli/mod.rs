@@ -15,6 +15,8 @@ pub mod compatible_runtime;
 pub mod debug;
 pub mod dispatch;
 pub mod hibernate_wait;
+// HOPSOFT: `jcode --hopsoft` fork help.
+mod hopsoft_help;
 pub mod hot_exec;
 pub mod login;
 pub mod macos_notification_broker;

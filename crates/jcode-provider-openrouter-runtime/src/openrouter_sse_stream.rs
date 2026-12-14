@@ -62,6 +62,7 @@ pub(super) async fn run_stream_with_retries(
     auth: ProviderAuth,
     send_openrouter_headers: bool,
     conversation_id: String,
+    session_affinity: Option<(reqwest::header::HeaderName, String)>,
     request: Value,
     azure_responses: bool,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -125,6 +126,7 @@ pub(super) async fn run_stream_with_retries(
             auth.clone(),
             send_openrouter_headers,
             &conversation_id,
+            session_affinity.as_ref(),
             &request,
             azure_responses,
             attempt_tx,
@@ -195,6 +197,7 @@ async fn stream_response(
     auth: ProviderAuth,
     send_openrouter_headers: bool,
     conversation_id: &str,
+    session_affinity: Option<&(reqwest::header::HeaderName, String)>,
     request: &Value,
     azure_responses: bool,
     tx: mpsc::Sender<Result<StreamEvent>>,
@@ -240,6 +243,9 @@ async fn stream_response(
             .header("X-Title", "jcode");
     }
     req = apply_opencode_session_header(req, &api_base, conversation_id);
+    if let Some((header, key)) = session_affinity {
+        req = apply_session_affinity_header(req, Some(header), key);
+    }
     req = apply_grok_cli_turn_headers(req, &auth, &model, conversation_id);
 
     let response = jcode_provider_core::transport::send_with_initial_response_timeout(
