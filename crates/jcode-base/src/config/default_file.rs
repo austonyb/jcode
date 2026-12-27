@@ -535,7 +535,7 @@ tool_profile = "full"
 [provider]
 # Default model (optional, uses provider default if not set)
 # Set via /model picker with Ctrl+B to save as default
-# default_model = "claude-opus-5-5"
+# default_model = "claude-opus-5-6"
 # Default provider (optional: claude|anthropic-api|openai|openai-api|copilot|openrouter|...)
 # When set, this provider is preferred on startup if available.
 #   claude        = Claude via OAuth/subscription (token in ~/.jcode/auth.json)
@@ -545,8 +545,9 @@ tool_profile = "full"
 # `claude` and `anthropic-api` are distinct providers with distinct credentials.
 # See docs/AUTH_CREDENTIAL_SOURCES.md for where each credential lives.
 # default_provider = "copilot"
-# OpenAI reasoning effort (none|minimal|low|medium|high|xhigh|max)
-openai_reasoning_effort = "low"
+# OpenAI defaults to persistent where supported, otherwise low when available.
+# Override with none|minimal|low|medium|high|xhigh|max|persistent.
+# openai_reasoning_effort = "low"
 # Anthropic reasoning effort for Claude reasoning models (none|low|medium|high|xhigh|max)
 # xhigh needs Opus 4.7/4.8 or Fable 5; max needs an output_config effort model (Opus/Sonnet 4.6+).
 # Defaults to low when unset.

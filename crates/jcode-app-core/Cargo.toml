@@ -28,6 +28,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 webpki-roots = "1"
 socket2 = "0.6"
 futures = "0.3"
+async-stream = "0.3"
 async-trait = "0.1"
 
 # HTTP client
@@ -62,6 +63,8 @@ jcode-import-core = { path = "../jcode-import-core" }
 base64 = "0.22"
 sha2 = "0.10"
 rand = "0.9.3"
+rand10 = { package = "rand", version = "0.10" }
+russh = { version = "0.65", default-features = false, features = ["ring"] }
 url = "2"
 jcode-agent-runtime = { path = "../jcode-agent-runtime" }
 jcode-ambient-types = { path = "../jcode-ambient-types" }
@@ -107,7 +110,7 @@ flate2 = "1"
 tar = "0.4"
 tempfile = "3"
 jcode-serverless = { path = "../jcode-serverless" }
-agentgrep = { git = "https://github.com/1jehuang/agentgrep.git", rev = "ff7ba82913f4c3a1d69062767d7661de7de80e4b" }
+agentgrep = { git = "https://github.com/1jehuang/agentgrep.git", rev = "5148afeadb03b2642e2e86861b0450c32df801b7" }
 
 [features]
 default = ["pdf", "bedrock"]
@@ -138,8 +141,6 @@ jcode-docs-data = { path = "../jcode-docs-data" }
 # Paused-time browser tests must compile when this package is tested alone,
 # without inheriting test-util from another workspace package's dev-dependencies.
 tokio = { version = "1", features = ["test-util"] }
-# Used by async streaming tests (ambient/runner_tests, server/client_actions_tests).
-async-stream = "0.3"
 # Enables jcode-base's test-support helpers (storage::lock_test_env,
 # auth::test_sandbox, bus::reset_models_updated_publish_state_for_tests) for
 # *this* crate's own test target. Feature unification applies this only to

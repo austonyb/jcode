@@ -7,6 +7,8 @@ fn spec(token: &str, oauth: bool, endpoint: Option<String>) -> TenantNativeProvi
         access_token: token.into(),
         oauth,
         model: "claude-future-tenant-model".into(),
+        allow_model_fallback: false,
+        fallbacks: Default::default(),
         account_id: Some("tenant-account".into()),
         endpoint,
     }

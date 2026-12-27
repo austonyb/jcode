@@ -16,15 +16,22 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+#[path = "mobile_runner_context.rs"]
+mod context;
 #[path = "mobile_runner_events.rs"]
 mod events;
 #[path = "mobile_runner_local.rs"]
 mod local;
+#[path = "mobile_runner_usage.rs"]
+mod usage;
+pub use context::{LiveSessionContext, MobileRuntime};
+pub use usage::LiveAccountUsage;
 #[cfg(test)]
 #[path = "mobile_runner_poll_tests.rs"]
 mod poll_tests;
 pub use local::{
-    LiveSession, LocalSessionHost, MAX_REPORTED_SESSIONS, run_local_once, spawn_local_runner,
+    LiveSession, LocalSessionAction, LocalSessionActions, LocalSessionHost, MAX_REPORTED_SESSIONS,
+    enabled as local_commands_enabled, run_local_once, spawn_local_runner,
 };
 #[path = "mobile_runner_process.rs"]
 mod process;
@@ -79,6 +86,9 @@ pub struct MobileCommand {
     pub kind: String,
     pub session_id: Option<String>,
     pub text: String,
+    /// Supplied only by an opted-in phone on a single local message.
+    #[serde(default)]
+    pub supports_inline_html: bool,
     #[serde(default)]
     pub images: Vec<MobileImage>,
     #[serde(default)]
@@ -90,33 +100,72 @@ pub struct MobileCommand {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MobileImage {
     pub media_type: String,
+    #[serde(default)]
     pub data: String,
+    /// Bytes too large for the command row, held by the API until delivery.
+    #[serde(default)]
+    pub attachment_id: Option<String>,
 }
 
+/// Stay inside the API's 120-second handoff lease, across all attachments.
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(90);
+
 impl MobileCommand {
+    /// Inline items share a 1 MiB budget. Referenced videos are limited to
+    /// 16 MiB each, the same as a video attached on this computer.
+    async fn resolved_images(
+        &self,
+        client: &reqwest::Client,
+        base: &str,
+        key: &str,
+    ) -> Result<Vec<(String, String)>> {
+        anyhow::ensure!(self.images.len() <= 4, "at most 4 attachments are allowed");
+        let mut inline = self.validated_images()?.into_iter();
+        let resolve = async {
+            let mut images = Vec::with_capacity(self.images.len());
+            for image in &self.images {
+                images.push(match &image.attachment_id {
+                    Some(id) => {
+                        download_attachment(client, base, key, id, &image.media_type).await?
+                    }
+                    None => inline.next().context("missing inline attachment")?,
+                });
+            }
+            Ok(images)
+        };
+        tokio::time::timeout(ATTACHMENT_TIMEOUT, resolve)
+            .await
+            .context("the video took too long to download on this computer")?
+    }
+
     fn validated_images(&self) -> Result<Vec<(String, String)>> {
         use base64::Engine;
-        anyhow::ensure!(self.images.len() <= 4, "at most 4 images are allowed");
+        anyhow::ensure!(self.images.len() <= 4, "at most 4 attachments are allowed");
         let mut bytes = 0usize;
         self.images
             .iter()
+            .filter(|image| image.attachment_id.is_none())
             .map(|image| {
                 anyhow::ensure!(
-                    matches!(
-                        image.media_type.as_str(),
-                        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-                    ),
-                    "unsupported image media type"
-                );
-                anyhow::ensure!(
                     !image.data.is_empty() && image.data.len() <= 1_398_104,
-                    "invalid image size"
+                    "invalid attachment size"
                 );
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(&image.data)
-                    .context("invalid image base64")?;
+                let decoded = match image.media_type.as_str() {
+                    "image/jpeg" | "image/png" | "image/webp" | "image/gif" => {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&image.data)
+                            .context("invalid image base64")?
+                    }
+                    "video/mp4" | "video/webm" | "video/quicktime" => {
+                        crate::message::video::decode(&image.media_type, &image.data)?
+                    }
+                    _ => anyhow::bail!("unsupported attachment media type"),
+                };
                 bytes += decoded.len();
-                anyhow::ensure!(bytes <= 1024 * 1024, "images exceed 1 MiB decoded total");
+                anyhow::ensure!(
+                    bytes <= 1024 * 1024,
+                    "attachments exceed 1 MiB decoded total"
+                );
                 Ok((image.media_type.clone(), image.data.clone()))
             })
             .collect()
@@ -443,6 +492,52 @@ enum CompletionPayload<'a> {
     },
 }
 
+async fn download_attachment(
+    client: &reqwest::Client,
+    base: &str,
+    key: &str,
+    id: &str,
+    media_type: &str,
+) -> Result<(String, String)> {
+    use crate::message::video;
+    use base64::Engine;
+    anyhow::ensure!(
+        id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
+        "invalid attachment id"
+    );
+    anyhow::ensure!(
+        matches!(media_type, "video/mp4" | "video/webm" | "video/quicktime"),
+        "unsupported attachment media type"
+    );
+    let mut response = client
+        .get(format!("{base}/mobile/commands/attachments/{id}"))
+        .bearer_auth(key)
+        .timeout(ATTACHMENT_TIMEOUT)
+        .send()
+        .await
+        .context("could not download the video")?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "could not download the video: {}",
+        response.status()
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("video download was interrupted")?
+    {
+        anyhow::ensure!(
+            bytes.len() + chunk.len() <= video::MAX_BYTES,
+            "video exceeds 16 MiB"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    video::validate(media_type, &data)?;
+    Ok((media_type.to_owned(), data))
+}
+
 fn completion_request(
     client: &reqwest::Client,
     base: &str,
@@ -485,13 +580,14 @@ async fn complete(
 async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<String> {
     anyhow::ensure!(
         command.images.is_empty(),
-        "photo commands require a live computer session"
+        "attachments require a live computer session"
     );
     let exe = std::env::current_exe().context("locating jcode executable")?;
     let mut cmd = jcode_env::tokio_command(exe);
     // Inference belongs to the shared runtime even when the service itself is
     // a legacy local daemon. Gateway/auth failures must fail the command.
-    cmd.args(cloud_turn_args(std::env::args()));
+    cmd.args(cloud_turn_args(std::env::args()))
+        .env("JCODE_SERVERLESS_VAULT_READ_ONLY", "1");
     if matches!(command.kind.as_str(), "message" | "transfer") {
         let id = session_id.context("continuation without session")?;
         cmd.arg("--resume").arg(id);
@@ -703,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn photo_wire_contract_validates_types_base64_and_total_budget() {
+    fn attachment_wire_contract_validates_types_base64_and_total_budget() {
         use base64::Engine;
         let wire = |images| {
             serde_json::from_value::<MobileCommand>(serde_json::json!({
@@ -717,7 +813,27 @@ mod tests {
                 .unwrap(),
             vec![("image/png".into(), "aGk=".into())]
         );
+        let mp4 = "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy";
+        let mov = "AAAAGGZ0eXBxdCAgAAAAAHF0ICBxdCAg";
+        let webm = serde_json::json!({"media_type":"video/webm", "data":"GkXfow=="});
+        let mixed = wire(serde_json::json!([
+            valid, {"media_type":"video/mp4", "data":mp4}, webm,
+            {"media_type":"video/quicktime", "data":mov}
+        ]));
+        assert_eq!(
+            mixed.validated_images().unwrap(),
+            vec![
+                ("image/png".into(), "aGk=".into()),
+                ("video/mp4".into(), mp4.into()),
+                ("video/webm".into(), "GkXfow==".into()),
+                ("video/quicktime".into(), mov.into()),
+            ]
+        );
         for image in [
+            serde_json::json!({"media_type":"video/webm", "data":mp4}),
+            serde_json::json!({"media_type":"video/mp4", "data":"aGk="}),
+            serde_json::json!({"media_type":"video/quicktime", "data":"invalid!"}),
+            serde_json::json!({"media_type":"video/unknown", "data":mp4}),
             serde_json::json!({"media_type":"image/svg+xml", "data":"aGk="}),
             serde_json::json!({"media_type":"image/png", "data":""}),
             serde_json::json!({"media_type":"image/png", "data":"aGk"}),
@@ -737,6 +853,11 @@ mod tests {
             wire(serde_json::json!([image.clone()]))
                 .validated_images()
                 .is_ok()
+        );
+        assert!(
+            wire(serde_json::json!([image, webm]))
+                .validated_images()
+                .is_err()
         );
         assert!(
             wire(serde_json::json!([image, {"media_type":"image/gif", "data":"aGk="}]))

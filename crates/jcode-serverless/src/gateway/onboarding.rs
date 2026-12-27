@@ -39,6 +39,8 @@ pub struct OnboardingEvent {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TenantOnboardingSnapshot {
     pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<ExperienceFeedback>,
     /// `not_started` (no submission yet), `stuck` (submitted, never completed
     /// a turn), or `completed`.
     pub state: String,
@@ -63,6 +65,12 @@ pub struct TenantOnboardingSnapshot {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Ledger {
+    #[serde(default)]
+    survey_sessions: Vec<String>,
+    #[serde(default)]
+    feedback_invited: Vec<String>,
+    #[serde(default)]
+    feedback: Option<ExperienceFeedback>,
     tracked_since_unix_s: u64,
     #[serde(default)]
     first_completed_turn_unix_s: Option<u64>,
@@ -90,6 +98,12 @@ impl SessionFiles {
             self.transcripts.push(id.to_owned());
         }
     }
+
+    fn sorted_by_id(mut self) -> Self {
+        self.checkpoints.sort_unstable();
+        self.transcripts.sort_unstable();
+        self
+    }
 }
 
 fn session_files(tenant_dir: &Path) -> SessionFiles {
@@ -102,7 +116,7 @@ fn session_files(tenant_dir: &Path) -> SessionFiles {
         let Some(name) = name.to_str() else { continue };
         out.observe(name);
     }
-    out
+    out.sorted_by_id()
 }
 
 /// Hide credential-looking tokens users paste while confused during setup.
@@ -122,7 +136,11 @@ pub(super) fn redact(text: &str) -> String {
             out.push_str(word);
         }
     }
-    out
+    // Also cover other provider keys, quoted text and shell assignments.
+    match jcode_provider_metadata::redact_key_tokens(&out) {
+        std::borrow::Cow::Borrowed(_) => out,
+        std::borrow::Cow::Owned(masked) => masked,
+    }
 }
 
 fn preview(text: &str, max: usize) -> String {
@@ -142,7 +160,16 @@ fn read_ledger(tenant_dir: &Path) -> Option<Ledger> {
     if !meta.is_file() || meta.len() > MAX_LEDGER_BYTES {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    // Old ledgers predate some of the key prefixes. Redact the operator view
+    // on read too, without modifying historical tenant data on disk.
+    let mut ledger: Ledger = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    for event in &mut ledger.events {
+        event.detail = redact(&event.detail);
+    }
+    if let Some(feedback) = &mut ledger.feedback {
+        feedback.comment = redact(&feedback.comment);
+    }
+    Some(ledger)
 }
 
 fn missing(error: &anyhow::Error) -> bool {
@@ -185,7 +212,7 @@ fn scoped_sessions(store: &TenantStore) -> Result<SessionFiles> {
             };
             out.observe(name);
         }
-        return Ok(out);
+        return Ok(out.sorted_by_id());
     }
     Ok(session_files(store.root()))
 }
@@ -212,6 +239,49 @@ fn update(store: &TenantStore, op: impl FnOnce(&mut Ledger, &SessionFiles)) -> R
         ledger.sessions.remove(&first);
     }
     store.replace_scoped(LEDGER, &serde_json::to_vec(&ledger)?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExperienceFeedback {
+    pub rating: Option<u8>,
+    #[serde(default)]
+    pub comment: String,
+}
+
+// The TUI counts visible user prompts, not provider calls or tool rounds.
+// Claim once under the cross-process lock even if several clients are attached.
+pub(super) fn claim_invitation(store: &TenantStore, session: &str) -> Result<bool> {
+    let eligible = |ledger: &Ledger| {
+        ledger.feedback.is_none()
+            && ledger.survey_sessions.iter().any(|s| s == session)
+            && !ledger.feedback_invited.iter().any(|s| s == session)
+    };
+    if !scoped_ledger(store)?.as_ref().is_some_and(eligible) {
+        return Ok(false);
+    }
+    let mut claimed = false;
+    update(store, |ledger, _| {
+        if eligible(ledger) {
+            ledger.feedback_invited.push(session.to_owned());
+            claimed = true;
+        }
+    })?;
+    Ok(claimed)
+}
+
+/// Only the authenticated runtime's tool can write the account-linked response.
+pub fn submit_feedback(store: &TenantStore, mut feedback: ExperienceFeedback) -> Result<()> {
+    anyhow::ensure!(
+        feedback.rating.is_none_or(|r| (1..=5).contains(&r)),
+        "Invalid rating"
+    );
+    feedback
+        .comment
+        .retain(|c| !c.is_control() || c.is_whitespace());
+    feedback.comment = preview(&feedback.comment, 1800);
+    anyhow::ensure!(!feedback.comment.is_empty(), "Empty feedback");
+    update(store, |ledger, _| ledger.feedback = Some(feedback))
 }
 
 fn log_err(result: Result<()>) {
@@ -253,6 +323,16 @@ pub(super) fn record_submission(store: &TenantStore, session: &str, provider: &s
     log_err(update(store, |ledger, files| {
         let onboarding = files.transcripts.is_empty();
         if first_submission {
+            // Never treat an existing tenant's next session as their first after an upgrade.
+            if ledger.survey_sessions.len() < 2
+                && !ledger.sessions.contains_key(session)
+                && (!ledger.survey_sessions.is_empty()
+                    || (ledger.sessions.is_empty()
+                        && files.transcripts.is_empty()
+                        && files.checkpoints.is_empty()))
+            {
+                ledger.survey_sessions.push(session.to_owned());
+            }
             ledger
                 .sessions
                 .entry(session.to_owned())
@@ -333,7 +413,7 @@ struct CheckpointPreview {
     prompt: String,
     #[serde(default)]
     provider: String,
-    #[serde(default)]
+    #[serde(default, alias = "unfinished")]
     in_flight: bool,
     #[serde(default)]
     updated_at_unix_s: u64,
@@ -354,7 +434,10 @@ fn reconstruct(tenant_dir: &Path, checkpoints: &[String]) -> Vec<OnboardingEvent
             Some((id.clone(), row))
         })
         .collect();
-    rows.sort_by_key(|(_, c)| std::cmp::Reverse(c.updated_at_unix_s));
+    // Break timestamp ties before applying the limit, then emit oldest first.
+    rows.sort_unstable_by(|(id_a, a), (id_b, b)| {
+        (b.updated_at_unix_s, id_b).cmp(&(a.updated_at_unix_s, id_a))
+    });
     rows.truncate(MAX_RECONSTRUCTED);
     let mut events = Vec::new();
     for (id, c) in rows.into_iter().rev() {
@@ -410,6 +493,7 @@ pub(super) fn snapshot_tenant(tenant_id: &str, tenant_dir: &Path) -> TenantOnboa
     };
     TenantOnboardingSnapshot {
         tenant_id: tenant_id.to_owned(),
+        feedback: ledger.as_ref().and_then(|l| l.feedback.clone()),
         state: if !never_completed {
             "completed"
         } else if submitted.is_empty() {
@@ -500,6 +584,84 @@ mod tests {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn session_files_are_ordered_by_id_for_local_and_hosted_stores() {
+        let root = tempfile::tempdir().unwrap();
+        for tenant in [TenantId::Local, TenantId::remote("a").unwrap()] {
+            let store = TenantStore::for_tenant(root.path(), tenant).unwrap();
+            for id in ["z", "c", "a", "b"] {
+                store
+                    .write_scoped(format!("sessions/{id}.json"), b"{}")
+                    .unwrap();
+                store
+                    .write_scoped(format!("sessions/{id}.checkpoint.json"), b"{}")
+                    .unwrap();
+            }
+            let files = scoped_sessions(&store).unwrap();
+            assert_eq!(files.checkpoints, ["a", "b", "c", "z"]);
+            assert_eq!(files.transcripts, ["a", "b", "c", "z"]);
+        }
+    }
+
+    #[test]
+    fn tied_checkpoints_reconstruct_in_id_order_across_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ids: Vec<_> = (0..=MAX_RECONSTRUCTED)
+            .map(|i| format!("s{i:02}"))
+            .collect();
+        for id in &ids {
+            write(
+                root.path(),
+                &format!("sessions/{id}.checkpoint.json"),
+                r#"{"updated_at_unix_s":7}"#,
+            );
+        }
+        let events = reconstruct(root.path(), &ids);
+        let retained: Vec<_> = events
+            .iter()
+            .map(|e| e.session_id.as_ref().unwrap())
+            .collect();
+        assert_eq!(retained, ids[1..].iter().collect::<Vec<_>>());
+        ids.reverse();
+        assert_eq!(events, reconstruct(root.path(), &ids));
+        assert_eq!(events, snapshot_tenant("t", root.path()).events);
+    }
+
+    #[test]
+    fn invitations_follow_submission_order_and_stop_after_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let tenant =
+            |id| TenantStore::for_tenant(dir.path(), TenantId::remote(id).unwrap()).unwrap();
+        let a = tenant("a");
+        for id in ["z", "z", "b", "a"] {
+            record_submission(&a, id, "test", "");
+        }
+        assert!(claim_invitation(&a, "z").unwrap());
+        assert!(!claim_invitation(&a, "z").unwrap());
+        assert!(claim_invitation(&a, "b").unwrap());
+        assert!(!claim_invitation(&a, "a").unwrap());
+        let b = tenant("b");
+        record_submission(&b, "s", "test", "");
+        submit_feedback(
+            &b,
+            ExperienceFeedback {
+                rating: Some(4),
+                comment: "nice\nsetup sk-1234567890123456".into(),
+            },
+        )
+        .unwrap();
+        assert!(!claim_invitation(&b, "s").unwrap());
+        assert_eq!(
+            snapshot_tenant("b", b.root()).feedback.unwrap().comment,
+            "nice setup sk-<redacted>"
+        );
+        assert!(snapshot_tenant("a", a.root()).feedback.is_none());
+        let old = tenant("old");
+        old.write_scoped("sessions/prior.json", b"{}").unwrap();
+        record_submission(&old, "next", "test", "");
+        assert!(!claim_invitation(&old, "next").unwrap());
     }
 
     #[cfg(unix)]
@@ -609,6 +771,28 @@ mod tests {
         let snap = snapshot_tenant("t", t);
         assert_eq!(snap.first_completed_turn_unix_s, None);
         assert!(snap.events.iter().all(|e| e.kind != "completed"));
+    }
+
+    #[test]
+    fn masks_tokens_in_new_and_preexisting_onboarding_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TenantStore::for_tenant(dir.path(), TenantId::remote("t").unwrap()).unwrap();
+        let key = "hf_0123456789abcdefghijklmnop";
+        record_submission(&store, "s", "openai", key);
+        let bytes = store.read_scoped(LEDGER).unwrap();
+        let mut old: Ledger = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.events[0].detail, "openai · hf_[redacted]");
+        old.events[0].detail = format!("openai · {key}");
+        old.feedback = Some(ExperienceFeedback {
+            rating: None,
+            comment: format!("token={key}"),
+        });
+        let original = serde_json::to_vec(&old).unwrap();
+        store.replace_scoped(LEDGER, &original).unwrap();
+        let snapshot = snapshot_tenant("t", store.root());
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains(key));
+        assert_eq!(snapshot.events[0].detail, "openai · hf_[redacted]");
+        assert_eq!(store.read_scoped(LEDGER).unwrap(), original);
     }
 
     #[test]

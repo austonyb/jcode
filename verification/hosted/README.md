@@ -47,6 +47,16 @@ fault witnesses.
   Standard-library concatenation is trusted and exercised natively for all
   16,384 length pairs and an equal-label case. This is not a proof of the
   allocator or byte copies.
+* **Device grants.** Kani imports `gateway/mobile_device/scope.rs` and parses
+  `session_exec-a`, `*` and `@owner-v1`. Turn owner and tenant vary independently
+  over all valid 1..4-byte names plus `local`, both direct-mobile flags and six
+  session examples. Frame checks use that owner domain and the 12 literal keys
+  in `hosted_device_frames_are_scoped` (unwind 24 for both proofs). The runner
+  requires counterexamples when either owner check is weakened, `*` accepts
+  non-direct turns, or legacy grants accept an owner route. Native tests cover
+  every ASCII byte and all tenant/session length pairs 0..129 on fixed patterns.
+  Authentication, expiry, liveness, workspace binding, turn provenance and
+  actually checking before dispatch remain caller obligations.
 * **Workspace dispatch.** The production `remote_exec/policy.rs` selector is
   checked over all 24 combinations of scope, required-worker flag, worker mode
   and registration kind. Scoped or required sessions can select only a reverse
@@ -95,6 +105,15 @@ fault witnesses.
 | Vault and provider | Scoped vault and OAuth keys, concurrent import, restart, rotation, BYOK and auth-proxy tests. | All external provider effects, temporary credentials, logging and cache behavior. |
 | Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
+
+The [auth proxy test](../../crates/jcode-serverless/src/auth_proxy/credential_tests.rs)
+uses two tenants with distinct credentials in the same slots. For both reads
+and refreshes, it checks that each `anthropic` grant returns its tenant's
+primary or `anthropic#2` credential. It checks **403** for OpenAI slots,
+malformed slots, duplicate grant or provider headers, and an `anthropic#2`
+grant requesting the primary. The absent `anthropic#3` returns **404**.
+This is a native HTTP regression test, not a proof of isolation or a test of
+live OAuth rotation.
 
 Gateway root agents and swarm children opt out of the host session save path.
 The flag is not serialized. It is set again after verifying a handoff, before

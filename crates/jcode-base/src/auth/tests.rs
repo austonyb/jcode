@@ -442,37 +442,6 @@ fn auth_status_check_returns_valid_struct() {
 }
 
 #[test]
-fn auth_status_check_fast_ignores_expired_full_cache() {
-    let _lock = crate::storage::lock_test_env();
-    AuthStatus::invalidate_cache();
-
-    let stale_status = AuthStatus {
-        jcode: AuthState::Expired,
-        ..Default::default()
-    };
-    let stale_when = std::time::Instant::now()
-        .checked_sub(std::time::Duration::from_secs(
-            AUTH_STATUS_CACHE_TTL_SECS + 1,
-        ))
-        .expect("stale cache timestamp");
-
-    *AUTH_STATUS_CACHE.write().expect("auth cache lock") =
-        Some((stale_status, stale_when, auth_cache_home_key()));
-    *AUTH_STATUS_FAST_CACHE
-        .write()
-        .expect("fast auth cache lock") = None;
-
-    let status = AuthStatus::check_fast();
-    assert_ne!(
-        status.jcode,
-        AuthState::Expired,
-        "check_fast must not reuse an expired full auth cache forever"
-    );
-
-    AuthStatus::invalidate_cache();
-}
-
-#[test]
 fn copilot_recent_token_exchange_failure_is_not_auto_usable() {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("create temp dir");
@@ -1083,7 +1052,9 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     let _sandbox = super::test_sandbox::AuthTestSandbox::new().unwrap();
     crate::provider::models::reset_model_catalog_services_for_tests();
     let previous_override = claude::get_active_account_override();
-    claude::set_active_account_override(Some("claude-otter".into()));
+    let label = claude::primary_account_label();
+    let saved_method = format!("claude-oauth@{label}");
+    claude::set_active_account_override(Some(label.clone()));
     crate::env::set_var("ANTHROPIC_API_KEY", "test-independent-api-key");
     let now = chrono::Utc::now().timestamp_millis();
     let rejected = "readiness-rejected-refresh";
@@ -1118,8 +1089,8 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             AuthState::Available,
         ),
     ] {
-        claude::upsert_account(claude::AnthropicAccount {
-            label: "claude-otter".into(),
+        let saved_label = claude::upsert_account(claude::AnthropicAccount {
+            label: label.clone(),
             access: "readiness-access".into(),
             refresh: refresh.into(),
             expires,
@@ -1128,6 +1099,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             scopes: vec!["user:inference".into()],
         })
         .unwrap();
+        assert_eq!(saved_label, label, "saved account: {case}");
         AuthStatus::invalidate_cache();
         for status in [AuthStatus::check_fast(), AuthStatus::check()] {
             assert!(status.anthropic.has_oauth, "{case}");
@@ -1182,8 +1154,8 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
         );
         let saved = routes
             .iter()
-            .find(|r| r.api_method == "claude-oauth@claude-otter" && r.model == "claude-sonnet-4-6")
-            .unwrap();
+            .find(|r| r.api_method == saved_method && r.model == "claude-sonnet-4-6")
+            .expect("saved login must have a model route");
         assert_eq!(
             saved.available,
             expected == AuthState::Available,

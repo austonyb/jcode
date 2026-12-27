@@ -31,6 +31,7 @@ fn saved_account_route_selection(
     current_provider: &str,
     current_model: &str,
     configured_default: Option<&str>,
+    routes: &[crate::provider::ModelRoute],
 ) -> anyhow::Result<crate::provider::RouteSelection> {
     if !matches!(provider_id, "claude" | "openai") {
         anyhow::bail!("Saved OAuth accounts are not supported for provider {provider_id}");
@@ -50,28 +51,19 @@ fn saved_account_route_selection(
     };
     let same_provider = current_provider.eq_ignore_ascii_case(provider_label)
         || (provider_id == "claude" && current_provider.eq_ignore_ascii_case("anthropic"));
-    let configured_model = configured_default
-        .and_then(|spec| {
-            jcode_provider_core::selection::explicit_model_provider_prefix(spec.trim())
-        })
-        .filter(|(provider, _, _)| {
-            matches!(
-                (provider_id, provider),
-                ("claude", jcode_provider_core::ActiveProvider::Claude)
-                    | ("openai", jcode_provider_core::ActiveProvider::OpenAI)
-            )
-        })
-        .map(|(_, _, model)| model.trim())
-        .filter(|model| !model.is_empty());
     let model = if same_provider && !current_model.trim().is_empty() {
-        current_model
+        current_model.to_owned()
     } else {
-        configured_model
-            .or_else(|| crate::auth::lifecycle::default_model_for_provider(provider_id))
-            .ok_or_else(|| anyhow::anyhow!("No default model is configured for {provider_label}"))?
+        crate::auth::lifecycle::default_model_for_saved_account(
+            provider_id,
+            label,
+            configured_default,
+            routes,
+        )
+        .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
     };
     Ok(crate::provider::RouteSelection {
-        model: model.to_string(),
+        model,
         runtime_key,
         api_method: format!("{method}@{label}"),
         provider_label: provider_label.to_string(),
@@ -994,6 +986,7 @@ impl App {
             self.provider.name(),
             &self.provider.model(),
             crate::config::config().provider.default_model.as_deref(),
+            &self.provider.model_routes(),
         ) {
             Ok(selection) => selection,
             Err(error) => {
@@ -3047,7 +3040,7 @@ impl App {
                         }
                         let applied = exact_route.as_ref().map_or_else(
                             || provider.set_model(&model_request),
-                            |selection| provider.set_route_selection(selection),
+                            |selection| provider.set_onboarding_route(selection),
                         );
                         if applied.is_ok() {
                             *auto_selection_baseline
@@ -3087,7 +3080,7 @@ impl App {
                     {
                         let selection = crate::provider::RouteSelection::from_model_route(&route);
                         let model_request = selection.routed_model_spec();
-                        if provider.set_route_selection(&selection).is_ok() {
+                        if provider.set_onboarding_route(&selection).is_ok() {
                             self.finalize_model_switch(&model_request);
                         }
                     }
@@ -3136,7 +3129,7 @@ impl App {
         };
         let selection = crate::provider::RouteSelection::from_model_route(&route);
         let model_request = selection.routed_model_spec();
-        if self.provider.set_route_selection(&selection).is_err() {
+        if self.provider.set_onboarding_route(&selection).is_err() {
             return;
         }
         let model = self.finalize_model_switch(&model_request);

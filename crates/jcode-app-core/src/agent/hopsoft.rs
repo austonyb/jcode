@@ -15,11 +15,9 @@ impl Agent {
     /// because a user message carries images and a trailing text block, and a
     /// rewrite must replace exactly the block it was shown.
     pub(super) fn last_user_text_block(messages: &[Message]) -> Option<(usize, usize, String)> {
-        let (message_index, message) = messages
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, message)| message.role == Role::User)?;
+        let (message_index, message) = messages.iter().enumerate().rev().find(|(_, message)| {
+            message.role == Role::User && !message.is_internal_system_reminder()
+        })?;
         let (block_index, text) =
             message
                 .content
@@ -153,6 +151,26 @@ mod tests {
             timestamp: None,
             tool_duration_ms: Some(1),
         }
+    }
+
+    #[test]
+    fn pre_send_target_skips_trailing_internal_reminder() {
+        let messages = vec![
+            user_text("actual prompt"),
+            user_text("<system-reminder>Relevant memory</system-reminder>"),
+        ];
+        assert_eq!(
+            Agent::last_user_text_block(&messages),
+            Some((0, 0, "actual prompt".to_string()))
+        );
+    }
+
+    #[test]
+    fn pre_send_target_ignores_only_internal_reminders() {
+        assert!(
+            Agent::last_user_text_block(&[user_text("<system-reminder>context</system-reminder>")])
+                .is_none()
+        );
     }
 
     // `pre_send` TURN_FIRST predicate. Unlike `messages_end_with_tool_result`,

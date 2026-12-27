@@ -33,6 +33,13 @@ impl BackgroundTaskManager {
             return Ok(None);
         };
 
+        // A worker may deliver the last pre-promotion progress update after
+        // the adopted work finishes. Neither progress nor checkpoints can
+        // supersede that terminal receipt or notify watchers of new work.
+        if status.status != BackgroundTaskStatus::Running {
+            return Ok(Some(status));
+        }
+
         let mut progress = progress.normalize();
         if let Some(existing) = status.progress.as_ref() {
             if progress_equivalent(existing, &progress) {
@@ -73,7 +80,7 @@ impl BackgroundTaskManager {
             &mut status,
             progress_event_record(event_kind, progress.clone()),
         );
-        self.write_status_file(&status_path, &status).await;
+        Self::write_status_file(&status_path, &status).await;
 
         Bus::global().publish(BusEvent::BackgroundTaskProgress(
             BackgroundTaskProgressEvent {

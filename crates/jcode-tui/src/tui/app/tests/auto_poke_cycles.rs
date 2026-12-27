@@ -1,4 +1,46 @@
 #[test]
+fn legacy_related_directions_do_not_queue_a_turn_before_or_after_local_reload() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.auto_poke_incomplete_todos = false;
+        app.auto_poke_default_on = false;
+        let id = app.session.id.clone();
+        crate::todo::save_todos(
+            &id,
+            &[crate::todo::TodoItem {
+                id: "initial".into(),
+                content: "Build".into(),
+                status: "completed".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut plan = crate::todo::TodoPlan::default();
+        plan.future_work.push(crate::todo::FutureDirection {
+            name: "Verify readback".into(),
+            relevance: crate::todo::IntentRelevance::Related,
+            promoted_in: None,
+        });
+        crate::todo::save_plan(&id, &plan).unwrap();
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        app.auto_poke_default_on = true;
+        app.auto_poke_incomplete_todos = true;
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        app.save_input_for_reload(&id);
+        let mut reloaded = create_test_app();
+        reloaded.session.id = id.clone();
+        reloaded.auto_poke_default_on = true;
+        reloaded.auto_poke_incomplete_todos = true;
+        reloaded.apply_restored_reload_input(App::restore_input_for_reload(&id).unwrap());
+        assert!(!reloaded.schedule_turn_end_followups_after_response(true));
+        assert!(reloaded.queued_messages.is_empty());
+        assert!(!reloaded.pending_queued_dispatch);
+    });
+}
+
+#[test]
 fn default_auto_poke_rechecks_undelivered_goal_but_not_completed_confidence() {
     with_temp_jcode_home(|| {
         assert!(!crate::config::config().features.todo_gate_digest);
@@ -117,6 +159,45 @@ fn auto_poke_stays_armed_when_a_turn_has_no_todos() {
             app.schedule_auto_poke_followup_if_needed(),
             "incomplete todos on a later turn must still schedule a poke"
         );
+    });
+}
+
+#[test]
+fn local_two_tool_free_pokes_pause_until_a_new_prompt() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.auto_poke_incomplete_todos = true;
+        app.start_visible_turn();
+        let todos = [crate::todo::TodoItem {
+            id: "deploy".into(),
+            content: "Deploy".into(),
+            status: "pending".into(),
+            ..Default::default()
+        }];
+        crate::todo::save_todos(&app.session.id, &todos).unwrap();
+        for _ in 0..2 {
+            assert!(app.schedule_turn_end_followups_after_response(true));
+            let messages = std::mem::take(&mut app.queued_messages);
+            app.pending_queued_dispatch = false;
+            app.start_queued_turn_timing(&messages);
+            app.session.add_message(
+                crate::message::Role::Assistant,
+                vec![crate::message::ContentBlock::Text {
+                    text: "Waiting for confirmation".into(),
+                    cache_control: None,
+                }],
+            );
+        }
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        assert_eq!(
+            app.display_messages().last().unwrap().content,
+            crate::todo::TOOL_FREE_POKE_NOTICE
+        );
+        assert!(app.auto_poke_incomplete_todos);
+        app.start_queued_turn_timing(&["continue".into()]);
+        assert!(app.schedule_turn_end_followups_after_response(true));
     });
 }
 

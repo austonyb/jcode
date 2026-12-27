@@ -104,7 +104,6 @@ pub fn is_known_model(model: &str) -> bool {
     !normalized.is_empty() && AVAILABLE_MODELS.contains(&normalized)
 }
 
-
 pub fn catalog_model_detail(model: &CatalogModel) -> String {
     let mut parts = Vec::new();
     if let Some(display_name) = model.display_name.as_deref()
