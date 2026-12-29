@@ -21,6 +21,8 @@ If the requested computer is unavailable, say so. Do not substitute a guest.
 | `env` tool arguments | Effect |
 | --- | --- |
 | `action=list` | Show available environments and the current selection. |
+| `action=status` | Check recent Jcode link quality and CPU, RAM and disk headroom on all visible environments, without selecting one. |
+| `action=status name=xps14` | Check only this exact listing. Use `owner:laptop` for an owner device in a native chat, or `sandbox` for an attached guest. |
 | `action=sandbox operation=status` | Check this chat's sandbox without starting it or extending its idle timer. |
 | `action=sandbox` | Connect or reuse the account sandbox and select it. `operation=connect` is the default. |
 | `action=sandbox operation=release` | Disconnect this chat's idle channel. Refuse while work is pending. Other chats keep their channels. |
@@ -34,6 +36,31 @@ admission fails, access expires, or the channel closes. Workspace tools then
 fail without running on the laptop or gateway. Explicitly reconnect or switch
 to a device. Retry only calls known not to have run, never a command with an
 unknown outcome.
+
+### Reading environment health
+
+`env action=status` never starts compute, switches workspaces, runs a shell,
+records a visit or extends a sandbox's idle deadline. The worker, not the
+gateway, measures its own resources on request. A Linux computer reports a
+short CPU utilization sample, logical CPUs, 1/5/15-minute load averages,
+available and total RAM, and available and total space on the filesystem
+holding its starting directory. Missing readings are not treated as zero.
+
+The Jcode link is the **application round trip** between the gateway and that
+worker, including queueing. It is not a bandwidth test, Wi-Fi signal reading
+or Internet packet-loss estimate. The report counts replies, shows the latest
+probe's age, median and p95 of successful round trips, and the latest six in
+time order. It retains up to 64 probes from the last 15 minutes in memory on
+that connection only. Reconnecting starts a new history, even with the same name.
+
+Workers offering `env.status.v1` answer a small echo about every 30 seconds
+and on status checks when needed. Attached guests are checked only on demand.
+Echoes and resource requests have separate three-second deadlines and cannot
+authorize or cancel workspace calls. Older workers still appear, with timings
+from existing native liveness probes when available. Update and reconnect the
+worker for full readings. After updating the CLI, launch a new serverless
+window to use the new worker. Existing windows keep their original relay.
+The gateway alone cannot upgrade a pinned laptop.
 
 ### Opt-in GitHub on mobile
 
@@ -49,7 +76,24 @@ reusable token stays with the HTTP turn, outside the provider, session, worker
 protocol and durable checkpoint. GitHub enforces repository access. The login
 and numeric ID are for commit attribution only.
 
-Only Bash on the private mobile sandbox socket receives temporary Git config.
+On a live computer-backed serverless chat, send a **new message** from the
+linked phone. This requires an updated phone, an updated Jcode process on the
+computer and a gateway advertising both `sandbox.github.v1` and
+`sandbox.github.relay.v1`. The phone sends an authenticated GitHub envelope
+directly to `POST /v1/mobile/github/relay` after the account service accepts
+the local message. The computer forwards only the service's command UUID on
+the initial authorized turn request. Neither the message nor the command
+queue carries GitHub credentials.
+
+The gateway matches the verified account, session and command in memory in
+either arrival order. An unmatched delivery expires after 120 seconds. The
+first sandbox Bash command fixes Git access for the turn. A missing link does
+not retry, delay the turn for a match or fall back to another message. Busy
+queues, slash commands and resume requests do not opt in. If the link was
+missed, send a fresh phone message after the current turn finishes. Check the
+remote ref before repeating a push with an unknown outcome.
+
+Only Bash on the private sandbox socket receives temporary Git config.
 It rewrites GitHub HTTPS and SSH remotes for that process and sends a disposable
 bearer header to the gateway's smart HTTP route. Code in the same account's
 guest can use the grant while active. Receipt, cancellation, lost worker or end
@@ -58,6 +102,24 @@ kept on a warm guest. The route accepts only upload-pack and receive-pack,
 rejects redirects, and caps each request at 32 MiB and each streamed response
 at 1 GiB. This is not a general GitHub API proxy. Mobile disconnect applies to
 future messages.
+
+A ticket alone is insufficient. At issuance the authenticated tenant and scoped
+session must match the original sandbox connection. Before accepting a pack and
+again before adding GitHub authorization, the relay checks the same registered
+command, live turn, original grant deadline and dedicated guest address. Ending
+a command prevents new authorization, not completion of an operation already
+sent. Connecting an owner laptop never forwards the phone's Git configuration.
+Tools on the laptop run as its local user and can use that user's credentials.
+
+**Deployment contract:** use a dedicated public IPv4 per account's active guest.
+The public address verified at SSH admission must also be its egress address
+for the entire lease. The TLS proxy on the gateway host must **replace** client
+`X-Forwarded-For` with a single observed IPv4 and connect via `127.0.0.1` or
+`::1`. Keep this listener private to a trusted host. Do not run behind shared
+NAT, a shared outbound proxy or an ingress that trusts user forwarding headers.
+Missing, ambiguous and unequal source addresses fail closed. Do not silently
+fall back to ticket-only access. The [verification ledger](../verification/hosted/README.md#owner-laptops-and-github)
+records the proof boundaries and repeatable release checks.
 
 The ticket table is local to one gateway generation. Avoid a cutover during
 active Git transfers. If the route changes mid-command, check the remote ref
@@ -79,9 +141,12 @@ An absent or invalid file disables the broker, not normal chats or legacy Git.
 - `GET /v1/mobile/github/config` publishes only the client ID. The phone
   generates state and S256 PKCE materials locally and requests `offline_access`
   in addition to the fixed repository permissions.
-- The HTTPS callback redirects only a bounded state and code or denial to
-  `jcode://github/callback`. Do not enable URL query logging or response caching
-  on this route. The phone matches its pending state, account and visit.
+- The HTTPS callback checks GitHub's optional `iss` against
+  `https://github.com/login/oauth` after one percent decode. It redirects only
+  a bounded state and code or denial to `jcode://github/callback`. Duplicate or
+  mismatched issuers fail with a static retry page, never a deep link. Do not
+  enable URL query logging or response caching on this route. The phone matches
+  its pending state, account and visit.
 - `POST /v1/mobile/github/token` requires the production account bearer.
   The only requests are the client ID with a code and verifier or the client
   ID with a refresh token. The broker sends these to GitHub over HTTPS with
@@ -102,6 +167,22 @@ The submitting device still handles its own callbacks when the sandbox is
 selected for workspace tools. A transient failure of the reverse device
 connection does not block an enrolled text chat if the gateway and account
 are reachable. Voice, video and worker inference still require their device.
+
+#### Searching previous chats
+
+On an allowed native turn, `session_search` searches completed prompts and
+replies in the authenticated account's hosted transcripts. It excludes the
+current session unless `include_current` is set. It uses transcript update
+times for date filters. Even `exhaustive` is subject to service scan limits.
+Use `conversation_search` for history restored into the active turn instead.
+
+The gateway binds the account store and session before the agent runs and
+checks the exact execution identity again on each search, including nested
+calls. No local session files, todo titles, external imports, search caches,
+checkpoint prompts or raw provider context participate. A missing binding or
+unreadable store never falls back to local search. Cloud phone turns and
+swarm workers do not get this tool. The boundary is the account, not the
+working directory or selected device.
 
 #### Waiting for a long Bash command
 
@@ -142,10 +223,13 @@ its first appearance, even if several calls finish out of order. The roles
 `tool_start`, `tool_running`, `tool` and `tool_failed` mean preparing, executing,
 succeeded and failed. By default these rows contain only the tool name and call ID.
 On a mobile continuity GET, `X-Jcode-Phone-Tool-Intents: 1` also requests the
-stated purpose of each call. Only a complete, keyed JSON object can supply a
-top-level string `intent`. The gateway sends a fresh `tool.input` object with
-just that single-line, redacted field (up to 200 characters plus an ellipsis).
-It never forwards the command, other arguments, output or private reasoning.
+display purpose of each call. Only a complete, keyed JSON object can supply a
+top-level string `intent`. For provider-native `web_search` calls without a
+stated purpose, the gateway uses the provider's normalized `query` as the label
+once it arrives. Page labels omit URL credentials, parameters and fragments.
+The gateway sends a fresh `tool.input` object with just that single-line,
+redacted `intent` (up to 200 characters plus an ellipsis). It never forwards
+the raw arguments, output or private reasoning in live rows.
 An intent-bearing success uses `tool_succeeded`, not the result-bearing `tool`
 role. Missing or invalid descriptions keep the original name-only shape.
 Status and visible intent changes invalidate the history cursor even without
@@ -160,7 +244,9 @@ not input size, provider usage or billing. Only a successful, verified file
 receipt can also carry `changes: [added, removed]`. A missing size (including
 an older owner with a cropped result) is unknown, not zero. Committed failed
 calls use `tool_error` instead of `tool` for these clients. Stored results and
-legacy clients otherwise keep their normal representation.
+legacy clients otherwise keep their normal representation. Completed native
+searches appear in saved history with their display label and search summary,
+not the provider's raw replay item.
 
 After a rolling switch the new gateway can make one private, passive progress
 read from the pinned lease holder. It applies the same display filter locally.
@@ -299,8 +385,8 @@ jcode server laptop status
 The default name is `laptop` and the default starting directory is your home.
 Use `--workdir /absolute/path` to choose another. The service starts with
 your Linux user session, connects outbound and reconnects after network
-loss or sleep. Status checks local enrollment and systemd, not network
-reachability. To check the connection, ask the agent to list environments.
+loss or sleep. The CLI's `jcode server laptop status` checks local enrollment
+and systemd. To check the link and resources, ask the agent for `env action=status`.
 
 | Turn | Discover and select using the env tool |
 | --- | --- |
@@ -563,6 +649,17 @@ session state written to durable storage so it can stop between turns.
 5. **Cost.** End-to-end cost is unknown. The dashboard can estimate one
    component of a shared EC2 runtime's running-hour price, not the cost of a
    user's sandbox, builds, or model calls.
+
+### Memory headroom for a gateway roll
+
+Draining processes still own live turns and can keep using memory after the
+switch. The Linux rollout helper checks headroom before starting the next
+process and again before switching traffic. It requires at least 768 MiB of
+available RAM, 1,536 MiB of available RAM plus free swap, and no more than
+0.5% full memory stalls over either 10 or 60 seconds. Missing counters block
+the roll. A failed second check removes only the unexposed candidate. Wait
+for the older processes to drain or add capacity. Never stop a live owner to
+make room for a rollout.
 
 ### Last error in the Sessions dashboard
 
@@ -936,7 +1033,11 @@ original tenant and provider to GET `/v1/sessions/<session>/turns/<turn>/result`
 It may renew an expired grant without uploading credentials or changing routes. While
 offline it waits for connectivity without spending the online retry budget.
 It also rechecks the gateway every 20 seconds in case public probes are
-blocked. Stop interrupts the wait.
+blocked. Conversely, public sites can be reachable while the gateway is not.
+While the desktop still owns the original worker and is following the turn,
+transport failures back off to 15 seconds rather than ending supervision.
+Stop interrupts the wait. A result GET allows five seconds for headers and
+between body reads, with a two-minute ceiling for a progressing transfer.
 
 A 202 carries cumulative live progress by default. On a lost stream, a native
 relay can request `X-Jcode-Progress-From: <event-count>:<text-bytes>` on
@@ -946,9 +1047,11 @@ the unread suffix. The worker map and other display state are still complete.
 Old owners and invalid or ambiguous offsets return the full snapshot without
 an echo. Never add that prefix twice or carry offsets across a handoff.
 
-When only the reverse worker disconnects, use `/progress` with
-`X-Jcode-Progress-From: probe` instead. This returns the sequence and, when
-work was observed, `committed: true`, without replaying accumulated events.
+When the reverse worker disconnects, the desktop can check `/progress` with
+`X-Jcode-Progress-From: probe` while streaming or after a result transport
+failure. The failure itself never authorizes a worker upgrade. The probe
+returns the sequence and, when work was observed, `committed: true`, without
+replaying accumulated events.
 The probe neither replaces the original streaming response nor suppresses a
 handoff. A legacy full snapshot is also valid evidence, not new UI events.
 
@@ -967,6 +1070,30 @@ one-use receipt would have to travel over the lost stream. Ordinary progress
 polls and lookups for other turns do not suppress handoff. A disconnect after
 the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
+
+## Why a hosted turn stopped
+
+A **cause** explains what failed. A **receipt** tells you whether an action
+might already have run. For example, a video preview can fail after a file
+was written. Jcode won't send the prompt again automatically because that
+could repeat the write. Check the file and ask Jcode to continue from the
+last completed step. An **unknown outcome** is different: verify the effects
+in the original workspace before asking for anything that might repeat them.
+Only an explicit **not sent** notice confirms the request never started.
+
+For Codex frame previews, an unavailable decoder for a tool result or an old
+clip no longer stops the chat. Both the model and the user get an omission
+notice. A new direct attachment still requires a successful preview. Video
+decoding happens on the submitting computer, not the gateway. That computer
+needs FFmpeg 6 or newer with both ffprobe and ffmpeg on PATH and fd support.
+
+The local daemon's debug session row can include `last_turn_failure` on an
+idle, unchanged conversation for up to 30 minutes. Look at `category` (for
+example `not_replayable`), `hosted_cause` (for example `{"video":"decode"}`),
+`http_status` (the outer gateway status) and `age_secs` separately. Only
+recognized messages get a cause. A status alone never establishes whether
+work ran. Neither this record nor the phone notice copies arbitrary error
+text or authorizes a resend.
 
 ## Continuing locally after a terminal failure
 
@@ -1131,8 +1258,11 @@ python3 -B scripts/serverless_inference_canary.py /path/to/candidate/jcode --exp
 ```
 
 The isolated CLI, reverse worker and gateway must
-return a real file receipt and a search result from the restored conversation,
-with nonzero active history. A final HTTP 200 alone can hide a broken tool.
+return a real file receipt, a search result from the restored conversation
+with nonzero active history, a worker status report with a successful round
+trip, and a previous-session result belonging only to the test account.
+The latter uses matching session IDs across accounts plus gateway-local and
+external decoys. A final HTTP 200 alone can hide a broken tool.
 The fixture also checks that attaching an already bound worker does not try to
 switch models. It does not exercise real provider credentials or account limits.
 

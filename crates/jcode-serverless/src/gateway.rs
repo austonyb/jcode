@@ -26,8 +26,9 @@ mod disk;
 mod environments;
 pub use environments::{EnvironmentActivity, ExecutionTarget, ExecutionWork};
 mod github;
+use github::delivery as git_delivery;
 mod github_oauth;
-pub use github::GitHubCommand;
+pub use github::{GitHubCommand, GitHubGuest};
 pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
@@ -37,6 +38,7 @@ mod metrics;
 mod mobile;
 mod mobile_device;
 mod mobile_http;
+mod workspace_access;
 pub use mobile_device::{
     DeviceScope, MOBILE_DEVICE_PATH, MOBILE_DEVICE_PROTOCOL, MOBILE_SHARE_HEADER, MobileDevice,
     MobileDeviceHandler, valid_device_name, valid_mobile_id,
@@ -58,7 +60,10 @@ mod session_cost;
 pub use response_usage::{RESPONSE_USAGE_HEADER, ResponseUsage, SESSION_API_COST_HEADER};
 pub use session_cost::live_api_cost_reporter;
 mod session_file;
+pub use session_file::valid_session_id;
 pub mod session_index;
+mod session_search;
+pub use session_search::{HostedSessionSearch, SearchTranscript};
 mod session_usage;
 pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
@@ -252,26 +257,59 @@ pub const PROGRESS_FROM_HEADER: &str = "x-jcode-progress-from";
 
 mod capabilities;
 pub use capabilities::{
-    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_EXACT_ROUTE_V1,
-    CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
+    CAP_ACCOUNT_ROUTING_V1, CAP_BASH_TERMINAL_V1, CAP_ENV_SANDBOX_V1, CAP_ENV_STATUS_V1,
+    CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1, CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1,
     CAP_LIVE_VAULT_ROUTES_V1, CAP_MOBILE_CLOUD_V1, CAP_MOBILE_DEVICE_V1, CAP_NATIVE_CONTINUITY_V1,
     CAP_OUTPUT_CHUNK_V1, CAP_OWNER_DEVICE_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1,
-    CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1, CAP_TURN_CANCEL_V1,
-    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
-    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_SANDBOX_GITHUB_RELAY_V1, CAP_SANDBOX_GITHUB_V1, CAP_TOOL_SCOPE_V1, CAP_TURN_BACKGROUND_V1,
+    CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1,
+    CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1,
+    CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
 pub use turn_types::{JarvisMode, ToolScope, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
-/// Called under the tenant's shared account-health lock. Only the credential
-/// kind crosses this boundary, not the name of the selected vault account.
+/// Display preview, never a serving receipt or a credential selection input.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MobileAccountPreview {
+    OAuth(Option<String>),
+    ApiKey,
+}
+
+impl MobileAccountPreview {
+    pub fn for_route(
+        route: &jcode_provider_core::VaultAccountRoute,
+        manifest: &jcode_provider_core::VaultRoutingManifest,
+    ) -> Result<Self> {
+        if !account_oauth_mode(&route.provider, &route.account_key)? {
+            return Ok(Self::ApiKey);
+        }
+        // A second login can share this mask even if only one currently
+        // publishes limits. An ambiguous identity is still an OAuth route.
+        let mask = route.masked_email.as_ref().filter(|mask| {
+            jcode_provider_core::account_routing::valid_masked_email(mask)
+                && manifest
+                    .routes
+                    .iter()
+                    .filter(|other| {
+                        other.provider == route.provider && other.masked_email == route.masked_email
+                    })
+                    .count()
+                    == 1
+        });
+        Ok(Self::OAuth(mask.cloned()))
+    }
+}
+
+/// Called under the tenant's shared account-health lock. Neither the label
+/// nor the selected vault slot crosses this boundary.
 pub type MobileOAuth = fn(
     &crate::TenantStore,
     &jcode_provider_core::VaultRoutingManifest,
     &str,
-) -> Result<Option<bool>>;
+) -> Result<Option<MobileAccountPreview>>;
 
 pub use inventory::scan_inflight_checkpoints;
 
@@ -289,11 +327,6 @@ async fn respond(
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
-}
-
-/// Session identifiers accepted by the gateway and safe as local store keys.
-pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
 }
 
 async fn handle_request(
@@ -333,6 +366,7 @@ async fn handle_request(
     let mut turn_account = None;
     let github_auth = path.starts_with(github_oauth::PREFIX);
     let mut github_length = None;
+    let mut mobile_command = None;
     let mut device_headers = mobile_device::Headers::default();
     let mut admin_token_hdr: Option<String> = None;
     let mut upgrade_proto: Option<String> = None;
@@ -400,6 +434,7 @@ async fn handle_request(
                 if method != "POST"
                     || !(path == MOBILE_DEVICE_PATH
                         || path == github_oauth::TOKEN
+                        || path == git_delivery::PATH
                         || matches!(path, "/v1/mobile/turn" | "/v1/mobile/native-turn")
                         || (path.starts_with("/v1/sessions/")
                             && (path.ends_with("/turn") || path.ends_with("/scoped-turn"))))
@@ -455,7 +490,16 @@ async fn handle_request(
             } else if key == WORKDIR_HEADER {
                 workdir_header = Some(val.to_string());
             } else if key == CAPABILITIES_HEADER {
+                if path == git_delivery::PATH && capabilities_header.is_some() {
+                    return github_oauth::bad_request(&mut stream).await;
+                }
                 capabilities_header = Some(val.to_string());
+            } else if key == git_delivery::HEADER {
+                let Some(id) = git_delivery::command_id(val).filter(|_| mobile_command.is_none())
+                else {
+                    return github_oauth::bad_request(&mut stream).await;
+                };
+                mobile_command = Some(id);
             } else if matches!(
                 key.as_str(),
                 CLIENT_VERSION_HEADER | CLIENT_OS_HEADER | CLIENT_ENV_HEADER
@@ -561,6 +605,16 @@ async fn handle_request(
         .filter(|(_, action)| {
             matches!(*action, "turn" | "resume" | "scoped-turn" | "scoped-resume")
         });
+    if mobile_command.is_some()
+        && !(method == "POST"
+            && migration.resume.is_none()
+            && turn_account.is_some()
+            && turn_route.is_some_and(|(session, action)| {
+                matches!(action, "turn" | "scoped-turn") && continuity::native_id(session)
+            }))
+    {
+        return github_oauth::bad_request(&mut stream).await;
+    }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
         // This local check grants upload time only. Verify again after reading
@@ -584,6 +638,18 @@ async fn handle_request(
     }
     drop(reader);
 
+    if path == git_delivery::PATH {
+        return git_delivery::serve(
+            &mut stream,
+            method,
+            capabilities_header.as_deref(),
+            body,
+            turn_account,
+            &handlers,
+            &metrics,
+        )
+        .await;
+    }
     if github_auth {
         let broker = metrics
             .lock()
@@ -608,7 +674,8 @@ async fn handle_request(
             .iter()
             .filter(|&&cap| match cap {
                 CAP_ENV_SANDBOX_V1 => sandbox,
-                CAP_TURN_BACKGROUND_V1 => handlers.turn_executor.is_some(),
+                CAP_SANDBOX_GITHUB_RELAY_V1 => sandbox && handlers.mobile_models.is_some(),
+                CAP_TURN_BACKGROUND_V1 | CAP_ENV_STATUS_V1 => handlers.turn_executor.is_some(),
                 CAP_MOBILE_DEVICE_V1 | CAP_OWNER_DEVICE_V1 => {
                     sandbox && handlers.mobile_models.is_some() && handlers.mobile_device.is_some()
                 }
@@ -1459,6 +1526,7 @@ async fn handle_request(
                     capabilities: WorkerCapabilities {
                         probe: offers(CAP_PROBE_ENV_V1),
                         bash_terminal: offers(CAP_BASH_TERMINAL_V1),
+                        status: offers(CAP_ENV_STATUS_V1),
                     },
                 },
                 attach,
@@ -1569,6 +1637,7 @@ async fn handle_request(
                         account,
                         verify,
                         grant_provider: &grant_provider,
+                        mobile_command,
                     })
                 }
             };

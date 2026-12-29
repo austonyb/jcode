@@ -1034,7 +1034,8 @@ pub(super) async fn handle_client(
             connection_client_name = Some(name.clone());
         }
         let pending_check = match PendingCheck::prepare(
-            &request, client_is_processing, &mut stopped_submission, &client_session_id, &agent, &sessions,
+            &request, client_is_processing, &mut stopped_submission, &client_session_id,
+            &agent, &sessions, &swarm_members,
         ).await {
             Ok(check) => check,
             Err(message) => {
@@ -1775,6 +1776,9 @@ pub(super) async fn handle_client(
                 }
                 client_subscribed = true;
                 provisional_session = false;
+                // Terminals reattach with Subscribe and may already hold the
+                // transcript, so they never ask for History.
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::GetHistory { id } => {
@@ -1956,16 +1960,7 @@ pub(super) async fn handle_client(
                 if let Some(snapshot) = try_available_models_snapshot(&agent).await {
                     bus_updates.last_available_models_snapshot = Some(snapshot);
                 }
-                let resumed_id = client_session_id.clone();
-                tokio::spawn(async move {
-                    let pending = crate::background::global()
-                        .take_reload_pending_completions(&resumed_id)
-                        .await;
-                    for completed in pending {
-                        crate::bus::Bus::global()
-                            .publish(crate::bus::BusEvent::BackgroundTaskCompleted(completed));
-                    }
-                });
+                super::background_tasks::redeliver_after_reload(&client_session_id);
             }
 
             Request::ResumeAllSessions { id } => {

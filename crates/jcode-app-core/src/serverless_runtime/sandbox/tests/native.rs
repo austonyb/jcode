@@ -31,7 +31,7 @@ impl Provider for Driver {
             .find(|t| t.name == "env")
             .context("missing env")?;
         let actions = &env.input_schema["properties"]["action"]["enum"];
-        let sandbox_only = actions == &json!(["list", "sandbox"]);
+        let sandbox_only = actions == &json!(["list", "status", "sandbox"]);
         self.sandbox_only.lock().unwrap().push(sandbox_only);
         if sandbox_only {
             ensure!(env.description.contains("no device access"));
@@ -43,8 +43,9 @@ impl Provider for Driver {
                     .is_none()
             );
         }
-        let managed = actions == &json!(["list", "switch", "wait", "sandbox"]) || sandbox_only;
-        ensure!(managed || actions == &json!(["list", "switch", "wait"]));
+        let managed =
+            actions == &json!(["list", "status", "switch", "wait", "sandbox"]) || sandbox_only;
+        ensure!(managed || actions == &json!(["list", "status", "switch", "wait"]));
         self.offered.lock().unwrap().push(managed);
         self.native_guidance
             .lock()
@@ -174,6 +175,7 @@ fn serve_laptop(
                 }
                 Some("call") => {
                     assert_eq!(frame["working_dir"], "/work/repo");
+                    assert!(!line.contains("jcgit_") && !line.contains("GIT_CONFIG_VALUE_"));
                     if lose_receipt {
                         assert_eq!(frame["name"], "write");
                         calls.fetch_add(1, Ordering::SeqCst);

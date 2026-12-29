@@ -43,6 +43,51 @@ pub enum LocalSessionAction {
     Fork,
 }
 
+/// Only the daemon knows the resolved directory and the new agent's route.
+/// The runner supplies the ID and machine from the completion and its claim.
+pub struct FreshSession {
+    pub cwd: String,
+    pub context: LiveSessionContext,
+}
+
+#[derive(Serialize)]
+pub(super) struct FreshSessionReceipt<'a> {
+    session_id: &'a str,
+    machine: &'a str,
+    cwd: &'a str,
+    busy: bool,
+    context: &'a LiveSessionContext,
+    supports_images: bool,
+    supports_attachment_refs: bool,
+    supports_session_actions: bool,
+}
+
+impl FreshSession {
+    pub(super) fn receipt<'a>(
+        &'a self,
+        session_id: &'a str,
+        machine: &'a str,
+    ) -> Option<FreshSessionReceipt<'a>> {
+        // The relay counts UTF-16 units. An abbreviated path could refer to
+        // another directory, so omit the entire hint rather than truncate.
+        self.context.runtime?;
+        if self.cwd.is_empty() || self.cwd.contains('\0') || self.cwd.encode_utf16().count() > 1000
+        {
+            return None;
+        }
+        Some(FreshSessionReceipt {
+            session_id,
+            machine,
+            cwd: &self.cwd,
+            busy: false,
+            context: &self.context,
+            supports_images: true,
+            supports_attachment_refs: true,
+            supports_session_actions: true,
+        })
+    }
+}
+
 pub trait LocalSessionActions: Send + Sync {
     /// Return the independent live session ID, not the source ID.
     fn create<'a>(
@@ -50,6 +95,16 @@ pub trait LocalSessionActions: Send + Sync {
         source: &'a str,
         action: LocalSessionAction,
     ) -> BoxFuture<'a, Result<String>>;
+
+    /// Called only immediately after a successful repo/home creation. Opt in
+    /// only for the same durable, empty, idle child still in the live report.
+    fn fresh_session<'a>(
+        &'a self,
+        _id: &'a str,
+        _machine: &'a str,
+    ) -> BoxFuture<'a, Option<FreshSession>> {
+        Box::pin(async { None })
+    }
 }
 
 /// The running daemon's sessions, as seen by the phone.
@@ -95,6 +150,18 @@ pub trait LocalSessionHost: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<()>> {
         self.deliver_images(session_id, text, images)
     }
+    /// The queue receipt is separate from the prompt. Hosts without a native
+    /// hosted turn (including legacy implementations) need not retain it.
+    fn deliver_claimed_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+        _command_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.deliver_prompt(session_id, text, images, inline_html)
+    }
     /// Deliver validated SDK media tuples without silently discarding attachments.
     fn deliver_images<'a>(
         &'a self,
@@ -114,10 +181,21 @@ pub trait LocalSessionHost: Send + Sync + 'static {
 
 /// Whether this daemon should accept messages from the phone.
 pub fn enabled() -> bool {
+    enabled_generation().is_some()
+}
+
+fn enabled_generation() -> Option<u64> {
     if super::is_cloud_machine() || mobile_sync::session_source() != "local" {
-        return false;
+        return None;
     }
-    mobile_sync::phone_messages_enabled()
+    mobile_sync::phone_messages_generation()
+}
+
+fn claim_still_authorized(generation: Option<u64>, base: &str, key: &str) -> bool {
+    generation.is_some()
+        && generation == enabled_generation()
+        && crate::subscription_catalog::configured_api_key().as_deref() == Some(key)
+        && crate::subscription_api::configured_api_base() == base
 }
 
 /// Busy sessions first, then by id, so the cap never hides an active session
@@ -306,6 +384,17 @@ pub async fn run_local_once(
     machine: &str,
     host: &dyn LocalSessionHost,
 ) -> Result<bool> {
+    poll_generation(client, base, key, machine, host, enabled_generation()).await
+}
+
+async fn poll_generation(
+    client: &reqwest::Client,
+    base: &str,
+    key: &str,
+    machine: &str,
+    host: &dyn LocalSessionHost,
+    generation: Option<u64>,
+) -> Result<bool> {
     let sessions = report(host.live_sessions().await);
     if sessions.is_empty() {
         // Nothing can be live, so there is nothing to report or claim.
@@ -322,9 +411,6 @@ pub async fn run_local_once(
     }
     let actions = host.session_actions();
     let close_tokens = host.close_tokens(&sessions);
-    let close_generation = (!close_tokens.is_empty())
-        .then(mobile_sync::phone_messages_generation)
-        .flatten();
     let Some(command) = claim_local(
         client,
         base,
@@ -346,6 +432,7 @@ pub async fn run_local_once(
         .filter(|id| mobile_sync::valid_session_id(id) && !matches!(*id, "." | ".."))
         .ok_or_else(|| anyhow::anyhow!("invalid local command id"))?
         .to_owned();
+    let mut fresh = None;
     let outcome: Result<String> = async {
         if command["kind"] == "local_close" {
             let session = sessions
@@ -357,11 +444,7 @@ pub async fn run_local_once(
                 .ok_or_else(|| anyhow::anyhow!("no computer views to close"))?;
             // The account or opt-in can change while the heartbeat is in flight.
             anyhow::ensure!(
-                close_generation.is_some()
-                    && close_generation == mobile_sync::phone_messages_generation()
-                    && enabled()
-                    && crate::subscription_catalog::configured_api_key().as_deref() == Some(key)
-                    && crate::subscription_api::configured_api_base() == base,
+                claim_still_authorized(generation, base, key),
                 "phone close is no longer enabled for this account"
             );
             let expires = close_deadline(
@@ -392,6 +475,11 @@ pub async fn run_local_once(
                 mobile_sync::valid_session_id(&id) && !sessions.iter().any(|s| s.session_id == id),
                 "this computer did not create a new session"
             );
+            if matches!(action, LocalSessionAction::Repo | LocalSessionAction::Home)
+                && generation.is_some()
+            {
+                fresh = actions.fresh_session(&id, machine).await;
+            }
             return Ok(id);
         }
         let command: MobileCommand = serde_json::from_value(command)
@@ -400,11 +488,12 @@ pub async fn run_local_once(
         if command.text.trim().is_empty() && images.is_empty() {
             anyhow::bail!("empty message");
         }
-        host.deliver_prompt(
+        host.deliver_claimed_prompt(
             session_id,
             &command.text,
             images,
             command.supports_inline_html,
+            &command_id,
         )
         .await?;
         Ok(session_id.to_string())
@@ -414,7 +503,13 @@ pub async fn run_local_once(
         // The error text is ours, never the message content.
         crate::logging::warn(&format!("phone command was not delivered: {error:#}"));
     }
-    super::complete(client, base, key, &command_id, &outcome).await?;
+    // A slow setup or context probe may outlive the original account or
+    // opt-in. Fall back to the original receipt, never a second POST.
+    let fresh = fresh
+        .as_ref()
+        .filter(|_| claim_still_authorized(generation, base, key))
+        .map(|info| (machine, info));
+    super::complete(client, base, key, &command_id, &outcome, fresh).await?;
     Ok(true)
 }
 
@@ -438,7 +533,10 @@ pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
         // Created on first use so a daemon without mobile sync opens no socket.
         let mut wakeups: Option<events::Wakeups> = None;
         loop {
-            if !enabled() {
+            // Reuse this read for the claim. Do not reread the entire sync
+            // state on every heartbeat just to support occasional actions.
+            let generation = enabled_generation();
+            if generation.is_none() {
                 wakeups = None;
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 continue;
@@ -449,14 +547,17 @@ pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
                 continue;
             };
             let base = crate::subscription_api::configured_api_base();
-            let delay = match run_local_once(&client, &base, &key, &machine, host.as_ref()).await {
-                Ok(true) => continue,
-                Ok(false) => POLL_INTERVAL,
-                Err(error) => {
-                    crate::logging::debug(&format!("phone message poll failed: {error:#}"));
-                    Duration::from_secs(20)
-                }
-            };
+            let delay =
+                match poll_generation(&client, &base, &key, &machine, host.as_ref(), generation)
+                    .await
+                {
+                    Ok(true) => continue,
+                    Ok(false) => POLL_INTERVAL,
+                    Err(error) => {
+                        crate::logging::debug(&format!("phone message poll failed: {error:#}"));
+                        Duration::from_secs(20)
+                    }
+                };
             wait_for_claim(wakeups.get_or_insert_with(events::spawn), delay).await;
         }
     });

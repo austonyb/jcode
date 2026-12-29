@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 
 mod phone;
 mod tool_history;
+mod web_search;
 
 const ID: &str = "session_finch_1770000000000_cafe000000000000";
 const FIRST: &str = "13a99a7b-1aac-44bd-aa55-2573df6c6281";
@@ -230,6 +231,9 @@ impl Fixture {
                         ensure!(context.history[4]["content"][0]["text"] == "local addition");
                     }
                     context.history.push(context.current_message.take().unwrap_or_else(|| json!({"role":"user", "content":[{"type":"text","text":request.prompt}]})));
+                    if request.prompt == "search" {
+                        web_search::search(&mut context.history, entered, release).await;
+                    }
                     if request.prompt == "failed-check" {
                         context.history.push(json!({"role":"assistant", "content":[
                             {"type":"tool_use", "id":"x", "name":"edit", "input":{"intent":"Check file"}}
@@ -318,6 +322,104 @@ impl Fixture {
         })
         .await?
     }
+}
+
+#[tokio::test]
+async fn abandoned_desktop_attempt_requires_review_and_never_replays() -> Result<()> {
+    let f = Fixture::start().await?;
+    let root = f._root.path().join("tenants/owner");
+    let path = root.join(format!("sessions/{ID}.checkpoint.json"));
+    let lock = root.join(format!("handoffs/{ID}.lock"));
+    let handoff = root.join(format!("handoffs/{ID}.json"));
+    let view = || async {
+        f.read(ID)
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    // A first native request with no final result and no boot authorization.
+    assert_eq!(f.desktop(FIRST, "lost").send().await?.status(), 409);
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp.as_object_mut().unwrap().remove("continuity");
+    cp["unfinished"] = json!(true);
+    cp["pending_turn_id"] = json!(FIRST);
+    let write = |value: &Value| std::fs::write(&path, value.to_string());
+    write(&cp)?;
+    let owner = std::fs::File::open(&lock)?;
+    owner.try_lock()?;
+    assert_eq!(view().await?["active_turn_id"], FIRST);
+    owner.unlock()?;
+    std::fs::write(&handoff, b"{}")?;
+    assert_eq!(view().await?["reason"], "handoff");
+    std::fs::remove_file(&handoff)?;
+    for (key, value) in [
+        ("pending_dispatch", json!(SECOND)),
+        ("grant_provider", json!("anthropic")),
+        ("recent_attempt_ids", json!([])),
+        ("recent_attempt_ids", json!([FIRST, SECOND])),
+        ("provider", json!("worker")),
+        (
+            "continuity",
+            json!({"turn_id":SECOND,"outcome":"executing"}),
+        ),
+    ] {
+        let mut unsafe_cp = cp.clone();
+        unsafe_cp[key] = value;
+        write(&unsafe_cp)?;
+        let body = view().await?;
+        assert_eq!(body["reason"], "interrupted", "{key}");
+        assert!(body.get("failed_turn_id").is_none());
+    }
+    // Both native formats occur in production. An execution seal has
+    // already consumed the queue slot; neither form is a result.
+    let mut sealed = cp.clone();
+    sealed.as_object_mut().unwrap().remove("pending_turn_id");
+    sealed["continuity"] = json!({"turn_id":FIRST,"outcome":"executing"});
+    for record in [cp, sealed] {
+        write(&record)?;
+        for _ in 0..2 {
+            let body = view().await?;
+            assert_eq!(body["state"], "blocked");
+            assert_eq!(body["reason"], "unknown_outcome");
+            assert_eq!(body["failed_turn_id"], FIRST);
+            assert_eq!(body["committed"], json!([]));
+        }
+        assert_eq!(f.wait_for("blocked").await?["reason"], "interrupted");
+        assert_eq!(std::fs::read_to_string(&path)?, record.to_string());
+        assert_eq!(f.desktop(FIRST, "duplicate").send().await?.status(), 409);
+    }
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_committed_answer_beats_an_unfinished_checkpoint_after_crash() -> Result<()> {
+    let f = Fixture::start().await?;
+    assert_eq!(f.desktop(FIRST, "hello").send().await?.status(), 200);
+    let path = f
+        ._root
+        .path()
+        .join(format!("tenants/owner/sessions/{ID}.checkpoint.json"));
+    let mut cp: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cp["unfinished"] = json!(true);
+    cp["continuity"]["outcome"] = json!("executing");
+    std::fs::write(&path, cp.to_string())?;
+    let view: Value = f
+        .read(ID)
+        .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(view["revision"], FIRST);
+    assert_eq!(view["committed"][0]["turn_id"], FIRST);
+    assert!(view.get("failed_turn_id").is_none());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
 }
 
 #[tokio::test]

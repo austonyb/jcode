@@ -49,12 +49,7 @@ impl Permit {
         &self,
         workspace: &jcode_serverless::gateway::MobileWorkspace,
     ) -> bool {
-        self.env_allowed
-            && workspace.device_authorized()
-            && self
-                .workspace
-                .as_ref()
-                .is_some_and(|w| w.same_turn(workspace))
+        workspace.permits_selection(self.workspace.as_ref(), self.env_allowed)
     }
 }
 
@@ -312,12 +307,18 @@ pub(crate) fn reuse(session: &str) -> bool {
     client(session).is_some_and(|(client, _)| client.touch())
 }
 
+/// Socket-local provenance. Only the opaque ledger ID may be published.
+pub(crate) struct Guest {
+    pub id: [u8; 32],
+    pub github: Option<jcode_serverless::gateway::GitHubGuest>,
+}
+
 /// Probe privately before publishing the stream. EOF, timeout, and cancellation
 /// during startup all drop the only strong reference to the worker pump.
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
-    guest_id: [u8; 32],
+    guest: Guest,
     stream: S,
     grace: Duration,
     lease: impl Send + 'static,
@@ -329,10 +330,11 @@ where
         policy::scoped(&session) && !session.starts_with(SWARM_CHILD_PREFIX),
         "not a serverless workspace"
     );
+    let guest_id = guest.id;
     let (reader, writer) = tokio::io::split(stream);
     let (client, disconnected) = spawn_client_io(reader, writer, None, Some(NAME.into()), None);
     anyhow::ensure!(
-        client.guest.set(guest_id).is_ok(),
+        client.guest.set(guest).is_ok(),
         "sandbox worker already has a guest identity"
     );
     let mut probe = client.submit(Frame::ProbeEnv {
@@ -340,13 +342,19 @@ where
         working_dir: Some(cwd.clone()),
         health_only: false,
     })?;
-    let Frame::EnvInfo { info, .. } = probe.recv(Duration::from_secs(15)).await? else {
+    let Frame::EnvInfo {
+        info, status_v1, ..
+    } = probe.recv(Duration::from_secs(15)).await?
+    else {
         anyhow::bail!("sandbox worker probe failed");
     };
     anyhow::ensure!(
         info.working_dir.as_ref() == Some(&cwd) && info.os == "linux" && client.touch(),
         "sandbox worker is not ready"
     );
+    if status_v1 {
+        client.enable_status();
+    }
     {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.entry(session.clone()).or_default();

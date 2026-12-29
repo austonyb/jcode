@@ -35,6 +35,7 @@ pub struct MobileDevice {
     scope: DeviceScope,
     name: String,
     directory: PathBuf,
+    status: bool,
     expires: Instant,
     draining: Arc<AtomicBool>,
 }
@@ -51,6 +52,9 @@ impl MobileDevice {
     }
     pub fn directory(&self) -> &std::path::Path {
         &self.directory
+    }
+    pub fn supports_status(&self) -> bool {
+        self.status
     }
     pub fn remaining(&self) -> Duration {
         self.expires.saturating_duration_since(Instant::now())
@@ -73,14 +77,16 @@ impl MobileDevice {
     }
 
     pub fn permits(&self, workspace: &MobileWorkspace) -> bool {
-        workspace.device_authorized()
-            && !self.remaining().is_zero()
-            && self.scope.permits_turn(
+        workspace.authority().permits_device(
+            self.scope.permits_turn(
                 self.owner.as_key(),
                 workspace.tenant().as_key(),
                 workspace.session_id(),
                 workspace.mobile_id().is_some(),
-            )
+            ),
+            !self.remaining().is_zero(),
+            now_unix_s(),
+        )
     }
 
     /// Derive this from the verified turn, never an env argument, device
@@ -142,6 +148,7 @@ pub(super) struct Headers {
     share: Option<DeviceScope>,
     name: Option<String>,
     directory: Option<PathBuf>,
+    status: Option<bool>,
 }
 
 impl Headers {
@@ -150,6 +157,10 @@ impl Headers {
     pub(super) fn record(&mut self, key: &str, val: &str) -> bool {
         match key {
             GRANT_HEADER => !std::mem::replace(&mut self.grant_seen, true),
+            CAPABILITIES_HEADER => self
+                .status
+                .replace(val.split(',').any(|c| c.trim() == CAP_ENV_STATUS_V1))
+                .is_none(),
             "upgrade" => {
                 val == MOBILE_DEVICE_PROTOCOL && !std::mem::replace(&mut self.upgrade, true)
             }
@@ -237,7 +248,10 @@ impl Headers {
             tokio::time::timeout(REQUEST_READ_TIMEOUT, verify(account.expose().to_owned())).await;
         drop(account);
         let remaining = expires.saturating_sub(now_unix_s()).min(3600);
-        if !matches!(verified, Ok(Ok(ref owner)) if owner == &tenant) || remaining == 0 {
+        let account = verified.ok().and_then(Result::ok);
+        if !workspace_access::authenticated(tenant.as_key(), account.as_ref().map(TenantId::as_key))
+            || remaining == 0
+        {
             return respond(
                 &mut stream,
                 "403 Forbidden",
@@ -251,6 +265,7 @@ impl Headers {
             scope,
             name,
             directory,
+            status: self.status.unwrap_or(false),
             draining,
             expires: Instant::now() + Duration::from_secs(remaining),
         };
